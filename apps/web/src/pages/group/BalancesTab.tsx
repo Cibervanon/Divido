@@ -1,11 +1,12 @@
-import { useMemo, useState } from "react";
-import { Avatar, Button, EmptyState, GhostBadge, Money, VerifiedBadge, currencySymbol } from "../../components/ui";
+import { lazy, Suspense, useMemo, useState } from "react";
+import { Avatar, Button, copyToClipboard, EmptyState, GhostBadge, Money, VerifiedBadge, currencySymbol } from "../../components/ui";
 import { simplifyDebts, type SimplifyResult } from "../../lib/debtSimplifier";
 import type { GroupDetail, MemberInfo, ExpenseDto } from "../../lib/types";
 import type { SettlementTransfer } from "@divido/shared";
-import { ExportSummary } from "./ExportSummary";
 import { CATEGORIES } from "../../constants/categories";
-import { PaymentModal } from "../../components/PaymentModal";
+
+const ExportSummary = lazy(() => import("./ExportSummary").then((m) => ({ default: m.ExportSummary })));
+const PaymentModal = lazy(() => import("../../components/PaymentModal").then((m) => ({ default: m.PaymentModal })));
 
 function buildSummaryText(groupName: string, currency: string, transfers: SettlementTransfer[]): string {
   const sym = currencySymbol(currency);
@@ -17,13 +18,7 @@ function buildSummaryText(groupName: string, currency: string, transfers: Settle
 }
 
 async function copyText(text: string): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch {
-    window.prompt("Copia este texto:", text);
-    return false;
-  }
+  return copyToClipboard(text);
 }
 
 interface BalancesTabProps {
@@ -607,33 +602,39 @@ export function BalancesTab({ detail, expenses, myUserId, onOpenMember, onToast 
         </div>
       ) : null}
       {showExport && (
-        <ExportSummary
-          group={group}
-          expenses={expenses}
-          transfers={displayTransfers}
-          memberBalances={balances}
-          currency={group.currency}
-          onClose={() => setShowExport(false)}
-        />
+        <Suspense fallback={null}>
+          <ExportSummary
+            group={group}
+            expenses={expenses}
+            transfers={displayTransfers}
+            memberBalances={balances}
+            currency={group.currency}
+            onClose={() => setShowExport(false)}
+          />
+        </Suspense>
       )}
 
       {/* Payment Modal for suggested payments */}
-      <PaymentModal
-        open={showPaymentModal}
-        onClose={() => {
-          setShowPaymentModal(false);
-          setPaymentPrefill(null);
-        }}
-        groupId={group.id}
-        members={detail.members}
-        me={myUserId}
-        prefill={paymentPrefill}
-        onCreated={() => {
-          onToast("Pago registrado");
-          setShowPaymentModal(false);
-          setPaymentPrefill(null);
-        }}
-      />
+      {showPaymentModal ? (
+        <Suspense fallback={null}>
+          <PaymentModal
+            open={showPaymentModal}
+            onClose={() => {
+              setShowPaymentModal(false);
+              setPaymentPrefill(null);
+            }}
+            groupId={group.id}
+            members={detail.members}
+            me={myUserId}
+            prefill={paymentPrefill}
+            onCreated={() => {
+              onToast("Pago registrado", "success");
+              setShowPaymentModal(false);
+              setPaymentPrefill(null);
+            }}
+          />
+        </Suspense>
+      ) : null}
 
     </div>
   );

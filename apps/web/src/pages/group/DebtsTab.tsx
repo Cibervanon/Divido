@@ -46,6 +46,7 @@ export function DebtsTab({
   currency,
   onChanged,
   onNew,
+  onToast,
 }: {
   debts: InformalDebtDto[];
   members: MemberInfo[];
@@ -54,13 +55,14 @@ export function DebtsTab({
   onChanged: () => void;
   onNew: () => void;
   onOpenExpense?: (expenseId: string) => void;
+  onToast?: (msg: string, tone?: "success" | "error") => void;
 }) {
   async function setStatus(debt: InformalDebtDto, status: InformalDebtStatus) {
     try {
       await api.patch(`/groups/${debt.groupId}/informal-debts/${debt.id}/status`, { status });
       onChanged();
     } catch (err) {
-      alert(err instanceof ApiError ? err.message : "Error");
+      onToast?.(err instanceof ApiError ? err.message : "Error al actualizar el estado", "error");
     }
   }
 

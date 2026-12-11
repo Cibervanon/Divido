@@ -1,10 +1,12 @@
-import { useEffect, useRef, useState, type ReactNode, type InputHTMLAttributes, type ButtonHTMLAttributes, type SelectHTMLAttributes } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode, type InputHTMLAttributes, type ButtonHTMLAttributes, type SelectHTMLAttributes } from "react";
 import { Check, Link as LinkIcon } from "lucide-react";
 import { isHeavyDataUrl } from "../lib/compressImage";
 
 export function Spinner({ className = "" }: { className?: string }) {
   return (
     <div
+      role="status"
+      aria-label="Cargando"
       className={`h-5 w-5 animate-spin rounded-full border-2 border-slate-300 border-t-indigo-500 ${className}`}
     />
   );
@@ -211,6 +213,9 @@ export function PasswordField({
   );
 }
 
+const FOCUSABLE_SELECTOR =
+  'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
 export function Modal({
   open,
   onClose,
@@ -224,10 +229,51 @@ export function Modal({
   children: ReactNode;
   footer?: ReactNode;
 }) {
+  const titleId = useId();
+  const panelRef = useRef<HTMLDivElement>(null);
+
   useEffect(() => {
     if (!open) return;
+    const previouslyFocused = document.activeElement as HTMLElement | null;
+    const panel = panelRef.current;
+
+    // Enfocamos el primer elemento interactivo dentro del diálogo (o el propio panel)
+    const focusables = panel
+      ? Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+          (el) => el.offsetParent !== null
+        )
+      : [];
+    if (focusables.length > 0) {
+      focusables[0].focus();
+    } else {
+      panel?.focus();
+    }
+
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") {
+        onClose();
+        return;
+      }
+      if (e.key === "Tab" && panel) {
+        const list = Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+          (el) => el.offsetParent !== null
+        );
+        if (list.length === 0) {
+          e.preventDefault();
+          return;
+        }
+        const first = list[0];
+        const last = list[list.length - 1];
+        if (e.shiftKey) {
+          if (document.activeElement === first || !panel.contains(document.activeElement)) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (document.activeElement === last || !panel.contains(document.activeElement)) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
     };
     document.addEventListener("keydown", onKey);
     const prev = document.body.style.overflow;
@@ -235,23 +281,35 @@ export function Modal({
     return () => {
       document.removeEventListener("keydown", onKey);
       document.body.style.overflow = prev;
+      if (previouslyFocused && typeof previouslyFocused.focus === "function") {
+        previouslyFocused.focus();
+      }
     };
   }, [open, onClose]);
 
   if (!open) return null;
   return (
-    <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-end justify-center sm:items-center">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby={titleId}
+      className="fixed inset-0 z-50 flex items-end justify-center sm:items-center"
+    >
       <div className="absolute inset-0 touch-manipulation bg-black/70 backdrop-blur-sm" onClick={onClose} />
-      <div className="relative z-10 max-h-[92vh] w-full max-w-lg touch-manipulation overscroll-contain overflow-y-auto rounded-t-2xl border border-slate-800 bg-slate-900 p-5 shadow-2xl sm:rounded-2xl">
+      <div
+        ref={panelRef}
+        tabIndex={-1}
+        className="relative z-10 max-h-[92vh] w-full max-w-lg touch-manipulation overscroll-contain overflow-y-auto rounded-t-2xl border border-slate-800 bg-slate-900 p-5 shadow-2xl focus:outline-none sm:rounded-2xl"
+      >
         <div className="mb-4 flex items-center justify-between">
-          <h2 className="text-lg font-bold text-slate-100">{title}</h2>
+          <h2 id={titleId} className="text-lg font-bold text-slate-100">{title}</h2>
           <button
             type="button"
             onClick={onClose}
             className="touch-manipulation rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-200"
             aria-label="Cerrar"
           >
-            <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+            <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2} aria-hidden="true">
               <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
             </svg>
           </button>
@@ -275,10 +333,19 @@ export function Avatar({ name, url, size = "md" }: { name: string; url?: string 
   // Las data-URL gigantes (avatares legacy sin comprimir) no se renderizan:
   // decodificarlas en listas provocaba picos de RAM y crashes en móvil.
   if (url && !isHeavyDataUrl(url)) {
-    return <img src={url} alt={name} className={`${sizes[size]} rounded-full object-cover`} />;
+    return (
+      <img
+        src={url}
+        alt={name}
+        loading="lazy"
+        decoding="async"
+        className={`${sizes[size]} rounded-full object-cover`}
+      />
+    );
   }
   return (
     <div
+      aria-hidden="true"
       className={`${sizes[size]} flex shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-indigo-500 to-violet-600 font-bold text-white`}
     >
       {initials}
@@ -307,7 +374,16 @@ export function SmartImage({
     setFailed(false);
   }, [src]);
   if (!src || failed) return <>{fallback}</>;
-  return <img src={src} alt={alt} className={className} onError={() => setFailed(true)} />;
+  return (
+    <img
+      src={src}
+      alt={alt}
+      loading="lazy"
+      decoding="async"
+      className={className}
+      onError={() => setFailed(true)}
+    />
+  );
 }
 
 export function VerifiedBadge({
@@ -412,35 +488,83 @@ export function Tabs({
   tabs,
   active,
   onChange,
+  label = "Secciones",
 }: {
   tabs: Array<{ key: string; label: string; tourId?: string }>;
   active: string;
   onChange: (key: string) => void;
+  label?: string;
 }) {
+  const listRef = useRef<HTMLDivElement>(null);
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, idx: number) => {
+    let nextIdx: number | null = null;
+    if (e.key === "ArrowRight") nextIdx = (idx + 1) % tabs.length;
+    else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + tabs.length) % tabs.length;
+    else if (e.key === "Home") nextIdx = 0;
+    else if (e.key === "End") nextIdx = tabs.length - 1;
+    if (nextIdx === null) return;
+    e.preventDefault();
+    onChange(tabs[nextIdx].key);
+    const buttons = listRef.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+    buttons?.[nextIdx]?.focus();
+  };
+
   return (
-    <div className="scrollbar-none flex snap-x snap-proximity gap-1 overflow-x-auto rounded-xl border border-slate-800 bg-slate-900 p-1">
-      {tabs.map((t) => (
-        <button
-          key={t.key}
-          onClick={() => onChange(t.key)}
-          className={`snap-start flex-1 whitespace-nowrap rounded-lg px-3 py-2 text-sm font-medium transition ${
-            active === t.key
-              ? "bg-indigo-600 text-white shadow"
-              : "text-slate-400 hover:bg-slate-800 hover:text-slate-200"
-          }`}
-          data-tour={t.tourId}
-        >
-          {t.label}
-        </button>
-      ))}
+    <div
+      ref={listRef}
+      role="tablist"
+      aria-label={label}
+      className="scrollbar-none flex snap-x snap-proximity gap-1 overflow-x-auto rounded-xl border border-slate-800 bg-slate-900 p-1"
+    >
+      {tabs.map((t, idx) => {
+        const isActive = active === t.key;
+        return (
+          <button
+            key={t.key}
+            type="button"
+            role="tab"
+            aria-selected={isActive}
+            tabIndex={isActive ? 0 : -1}
+            onClick={() => onChange(t.key)}
+            onKeyDown={(e) => handleKeyDown(e, idx)}
+            className={`snap-start flex-1 whitespace-nowrap rounded-lg px-3 py-2 text-sm font-medium transition ${
+              isActive
+                ? "bg-indigo-600 text-white shadow"
+                : "text-slate-400 hover:bg-slate-800 hover:text-slate-200"
+            }`}
+            data-tour={t.tourId}
+          >
+            {t.label}
+          </button>
+        );
+      })}
     </div>
   );
 }
 
-export function Toast({ show, children }: { show: boolean; children: ReactNode }) {
+export function Toast({
+  show,
+  children,
+  tone = "default",
+}: {
+  show: boolean;
+  children: ReactNode;
+  tone?: "default" | "error" | "success";
+}) {
   if (!show) return null;
+  const styles =
+    tone === "error"
+      ? "border-rose-500/50 bg-rose-950/95 text-rose-100"
+      : tone === "success"
+      ? "border-emerald-500/50 bg-emerald-950/95 text-emerald-100"
+      : "border-slate-700 bg-slate-900 text-slate-100";
   return (
-    <div className="pointer-events-none fixed bottom-24 left-1/2 z-50 -translate-x-1/2 rounded-xl border border-slate-700 bg-slate-900 px-4 py-2.5 text-sm font-medium text-slate-100 shadow-2xl">
+    <div
+      role={tone === "error" ? "alert" : "status"}
+      aria-live={tone === "error" ? "assertive" : "polite"}
+      className={`pointer-events-none fixed bottom-24 left-1/2 z-50 max-w-[92vw] -translate-x-1/2 rounded-xl border px-4 py-2.5 text-center text-sm font-medium shadow-2xl ${styles}`}
+    >
       {children}
     </div>
   );
@@ -479,6 +603,8 @@ export function DropdownMenu({
   return (
     <div ref={rootRef} className={`relative ${className}`}>
       <div
+        aria-expanded={open}
+        aria-haspopup="menu"
         onClick={(e) => {
           e.preventDefault();
           e.stopPropagation();
@@ -489,6 +615,7 @@ export function DropdownMenu({
       </div>
       {open ? (
         <div
+          role="menu"
           className={`absolute top-full z-30 mt-1.5 min-w-[11rem] origin-top rounded-xl border border-slate-700 bg-slate-900 py-1 shadow-2xl ${
             align === "right" ? "right-0" : "left-0"
           }`}
@@ -499,4 +626,101 @@ export function DropdownMenu({
       ) : null}
     </div>
   );
+}
+
+export function ConfirmModal({
+  open,
+  onClose,
+  onConfirm,
+  title,
+  description,
+  confirmLabel = "Confirmar",
+  cancelLabel = "Cancelar",
+  variant = "danger",
+  loading = false,
+  requireText,
+}: {
+  open: boolean;
+  onClose: () => void;
+  onConfirm: () => void | Promise<void>;
+  title: string;
+  description: ReactNode;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  variant?: "danger" | "primary";
+  loading?: boolean;
+  /** Si se indica, el usuario debe escribir exactamente este texto para habilitar el botón de confirmación. */
+  requireText?: string;
+}) {
+  const [typed, setTyped] = useState("");
+  useEffect(() => {
+    if (open) setTyped("");
+  }, [open]);
+
+  const canConfirm = !requireText || typed.trim().toUpperCase() === requireText.toUpperCase();
+
+  return (
+    <Modal
+      open={open}
+      onClose={() => {
+        if (!loading) onClose();
+      }}
+      title={title}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose} disabled={loading}>
+            {cancelLabel}
+          </Button>
+          <Button
+            variant={variant}
+            onClick={() => void onConfirm()}
+            loading={loading}
+            disabled={loading || !canConfirm}
+          >
+            {confirmLabel}
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-3 text-sm text-slate-300">
+        {typeof description === "string" ? <p>{description}</p> : description}
+        {requireText ? (
+          <Input
+            label={`Escribe "${requireText}" para confirmar`}
+            value={typed}
+            onChange={(e) => setTyped(e.target.value)}
+            placeholder={requireText}
+            autoComplete="off"
+          />
+        ) : null}
+      </div>
+    </Modal>
+  );
+}
+
+/** Copia texto al portapapeles con fallback accesible sin window.prompt(). */
+export async function copyToClipboard(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Continuar al fallback
+  }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    ta.style.pointerEvents = "none";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
 }

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, ApiError } from "../../lib/api";
-import { Button, EmptyState, Input, Modal, Money, Select } from "../../components/ui";
+import { Button, ConfirmModal, EmptyState, Input, Modal, Money, Select } from "../../components/ui";
 import type { MemberInfo, RecurringExpenseDto, RecurringFrequency } from "../../lib/types";
 const FREQUENCY_LABELS: Record<RecurringFrequency, string> = {
   weekly: "Semanal",
@@ -15,6 +15,7 @@ export function RecurringTab({
   onChanged,
   onNew,
   onGenerate,
+  onToast,
 }: {
   expenses: RecurringExpenseDto[];
   myUserId: string;
@@ -23,8 +24,11 @@ export function RecurringTab({
   onChanged: () => void;
   onNew: () => void;
   onGenerate: (expense: RecurringExpenseDto) => void;
+  onToast?: (msg: string, tone?: "success" | "error") => void;
 }) {
   const [togglingId, setTogglingId] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<RecurringExpenseDto | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   async function toggleActive(expense: RecurringExpenseDto) {
     setTogglingId(expense.id);
@@ -32,19 +36,27 @@ export function RecurringTab({
       await api.patch(`/recurring/${expense.id}/toggle`, { active: !expense.active });
       onChanged();
     } catch (err) {
-      alert(err instanceof ApiError ? err.message : "Error");
+      onToast?.(err instanceof ApiError ? err.message : "Error al actualizar la cuota fija", "error");
     } finally {
       setTogglingId(null);
     }
   }
 
-  async function removeExpense(expense: RecurringExpenseDto) {
-    if (!confirm(`¿Eliminar la cuota fija "${expense.title}"?`)) return;
+  function removeExpense(expense: RecurringExpenseDto) {
+    setDeleteTarget(expense);
+  }
+
+  async function confirmRemoveExpense() {
+    if (!deleteTarget) return;
+    setDeleting(true);
     try {
-      await api.delete(`/recurring/${expense.id}`);
+      await api.delete(`/recurring/${deleteTarget.id}`);
+      setDeleteTarget(null);
       onChanged();
     } catch (err) {
-      alert(err instanceof ApiError ? err.message : "Error");
+      onToast?.(err instanceof ApiError ? err.message : "Error al eliminar la cuota fija", "error");
+    } finally {
+      setDeleting(false);
     }
   }
 
@@ -164,6 +176,16 @@ export function RecurringTab({
         Las cuotas fijas sirven para recordar suscripciones o pagos recurrentes. El responsable las marca como pagadas
         pausando o reactivando la cuota.
       </p>
+
+      <ConfirmModal
+        open={Boolean(deleteTarget)}
+        onClose={() => setDeleteTarget(null)}
+        onConfirm={confirmRemoveExpense}
+        title="Eliminar cuota fija"
+        description={`¿Seguro que quieres eliminar la cuota fija "${deleteTarget?.title ?? ""}"?`}
+        confirmLabel="Eliminar"
+        loading={deleting}
+      />
     </div>
   );
 }

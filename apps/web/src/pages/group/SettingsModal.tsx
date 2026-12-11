@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ChangeEvent } from "react";
 import { api, ApiError } from "../../lib/api";
 import { compressImageToJpeg } from "../../lib/compressImage";
-import { Avatar, Button, Input, Modal, Select, Spinner } from "../../components/ui";
+import { Avatar, Button, ConfirmModal, Input, Modal, Select, Spinner } from "../../components/ui";
 import { GROUP_EXTRAS } from "../../constants/categories";
 import type { GroupDetail } from "../../lib/types";
 
@@ -32,6 +32,7 @@ export function SettingsModal({
   const [simplifyDebts, setSimplifyDebts] = useState(group.simplifyDebts);
   const [saving, setSaving] = useState(false);
   const [statusBusy, setStatusBusy] = useState<null | "closing" | "opening">(null);
+  const [confirmStatus, setConfirmStatus] = useState<null | "closed" | "open">(null);
   const [error, setError] = useState("");
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -49,12 +50,13 @@ export function SettingsModal({
 
   async function toggleGroupStatus(next: "open" | "closed") {
     setStatusBusy(next === "closed" ? "closing" : "opening");
+    setError("");
     try {
       await api.patch(`/groups/${group.id}`, { type: next });
       onChanged();
       onClose();
     } catch (err) {
-      alert(err instanceof Error ? err.message : "Error al cambiar el estado del grupo");
+      setError(err instanceof Error ? err.message : "Error al cambiar el estado del grupo");
     } finally {
       setStatusBusy(null);
     }
@@ -100,20 +102,7 @@ export function SettingsModal({
             type="button"
             className="flex w-full items-center justify-center gap-2 rounded-2xl border-2 border-rose-500/50 bg-rose-500/10 px-4 py-3 text-sm font-semibold text-rose-400 transition hover:bg-rose-500/20"
             disabled={statusBusy !== null}
-            onClick={() => {
-              if (
-                confirm(
-                  "¿Seguro que quieres cerrar este grupo?\n\n" +
-                    "• No se podrán añadir nuevos gastos ni pagos\n" +
-                    "• No se podrán crear nuevos piques\n" +
-                    "• El grupo se marcará como 'Cerrado'\n" +
-                    "• Los miembros podrán ver el historial pero no modificar nada\n\n" +
-                    "Esta acción es reversible (puedes reabrirlo desde Ajustes)."
-                )
-              ) {
-                void toggleGroupStatus("closed");
-              }
-            }}
+            onClick={() => setConfirmStatus("closed")}
           >
             <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
               <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
@@ -129,19 +118,7 @@ export function SettingsModal({
             type="button"
             className="flex w-full items-center justify-center gap-2 rounded-2xl border-2 border-emerald-500/50 bg-emerald-500/10 px-4 py-3 text-sm font-semibold text-emerald-400 transition hover:bg-emerald-500/20"
             disabled={statusBusy !== null}
-            onClick={() => {
-              if (
-                confirm(
-                  "¿Seguro que quieres reabrir este grupo?\n\n" +
-                    "• Se permitirán añadir nuevos gastos y pagos\n" +
-                    "• Se podrán crear nuevos piques\n" +
-                    "• El grupo se marcará como 'Abierto'\n\n" +
-                    "Esta acción es reversible (puedes cerrarlo desde Ajustes)."
-                )
-              ) {
-                void toggleGroupStatus("open");
-              }
-            }}
+            onClick={() => setConfirmStatus("open")}
           >
             <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
               <path strokeLinecap="round" strokeLinejoin="round" d="M18 7.5v3m0 0v3m0-3h3m-3 0h-3m-2.25-4.125a3.375 3.375 0 11-6.75 0 3.375 3.375 0 016.75 0zM3 19.235v-.11a6.375 6.375 0 0112.75 0v.109A12.318 12.318 0 019.374 21c-2.331 0-4.512-.645-6.374-1.766z" />
@@ -288,6 +265,39 @@ export function SettingsModal({
           </p>
         </div>
       ) : null}
+      <ConfirmModal
+        open={confirmStatus !== null}
+        onClose={() => setConfirmStatus(null)}
+        onConfirm={async () => {
+          const next = confirmStatus;
+          setConfirmStatus(null);
+          if (next) await toggleGroupStatus(next);
+        }}
+        title={confirmStatus === "closed" ? "Cerrar grupo" : "Reabrir grupo"}
+        variant={confirmStatus === "closed" ? "danger" : "primary"}
+        confirmLabel={confirmStatus === "closed" ? "Cerrar grupo" : "Reabrir grupo"}
+        loading={statusBusy !== null}
+        description={
+          confirmStatus === "closed" ? (
+            <div className="space-y-2">
+              <p>¿Seguro que quieres cerrar este grupo?</p>
+              <ul className="list-disc space-y-1 pl-5 text-xs text-slate-400">
+                <li>No se podrán añadir nuevos gastos, pagos ni piques.</li>
+                <li>El grupo se marcará como cerrado en modo solo lectura.</li>
+                <li>Puedes reabrirlo en cualquier momento desde Ajustes.</li>
+              </ul>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              <p>¿Seguro que quieres reabrir este grupo?</p>
+              <ul className="list-disc space-y-1 pl-5 text-xs text-slate-400">
+                <li>Se volverán a permitir gastos, pagos y piques.</li>
+                <li>Puedes volver a cerrarlo cuando quieras desde Ajustes.</li>
+              </ul>
+            </div>
+          )
+        }
+      />
     </Modal>
   );
 }

@@ -28,7 +28,7 @@ interface AuthContextValue {
   register: (name: string, email: string, password: string) => Promise<void>;
   logout: () => void;
   googleLogin: () => void;
-  exchangeGoogleCode: (code: string, redirectUri: string) => Promise<void>;
+  exchangeGoogleCode: (code: string, redirectUri: string, state?: string | null) => Promise<void>;
   refreshUser: () => Promise<void>;
   updateUser: (patch: Partial<Me>) => void;
   showOnboarding: boolean;
@@ -125,10 +125,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     window.location.href = url;
   }
 
-  async function exchangeGoogleCode(code: string, redirectUri: string) {
+  async function exchangeGoogleCode(code: string, redirectUri: string, state?: string | null) {
     const res = await api.post<{ token: string; user: Me }>("/auth/google", {
       code,
       redirect_uri: redirectUri,
+      state: state ?? undefined,
     });
     await afterAuth(res.token, res.user);
   }

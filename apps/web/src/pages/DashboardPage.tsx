@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { ArrowUpDown, Check, MoreVertical, Pin } from "lucide-react";
 import { api, ApiError } from "../lib/api";
@@ -11,8 +11,9 @@ import { NotificationBell } from "../components/NotificationBell";
 import { NotificationDrawer } from "../components/NotificationDrawer";
 import { AnalyticsConsentBanner } from "../components/AnalyticsConsentBanner";
 import { Logo } from "../components/Logo";
-import { ProfileModal } from "../components/ProfileModal";
 import { HelpButton } from "../components/HelpButton";
+
+const ProfileModal = lazy(() => import("../components/ProfileModal").then((m) => ({ default: m.ProfileModal })));
 import { useTourOptionsSetter } from "../components/GuidedTourPortal";
 import { useGuidedTourContext } from "../components/GuidedTourPortal";
 import { blobToDataUrl, compressImageToJpeg, dataUrlToBlob, isHeavyDataUrl } from "../lib/compressImage";
@@ -492,7 +493,7 @@ export default function DashboardPage() {
                   </svg>
                   Crear grupo
                 </Button>
-                <Button variant="secondary" onClick={() => setShowDetail(true)}>
+                <Button variant="secondary" onClick={() => setShowJoinModal(true)}>
                   <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
                     <path strokeLinecap="round" strokeLinejoin="round" d="M18 9v3m0 0v3m0-3h3m-3 0h-3m-2-5a4 4 0 11-8 0 4 4 0 018 0zM3 20a6 6 0 0112 0v1H3v-1z" />
                   </svg>
@@ -565,8 +566,6 @@ export default function DashboardPage() {
         </div>
       </Modal>
 
-      <ProfileModal open={profileOpen} onClose={() => setProfileOpen(false)} />
-
       <Modal
         open={showJoinModal}
         onClose={() => setShowJoinModal(false)}
@@ -594,7 +593,11 @@ export default function DashboardPage() {
         </form>
       </Modal>
 
-      <ProfileModal open={profileOpen} onClose={() => setProfileOpen(false)} />
+      {profileOpen ? (
+        <Suspense fallback={null}>
+          <ProfileModal open={profileOpen} onClose={() => setProfileOpen(false)} />
+        </Suspense>
+      ) : null}
 
       <NotificationDrawer
         open={notifOpen}

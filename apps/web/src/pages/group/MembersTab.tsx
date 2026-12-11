@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, ApiError } from "../../lib/api";
 import { track } from "../../lib/analytics";
-import { Avatar, Button, CopyLinkButton, Input, Modal, VerifiedBadge } from "../../components/ui";
+import { Avatar, Button, ConfirmModal, CopyLinkButton, copyToClipboard, Input, Modal, VerifiedBadge } from "../../components/ui";
 import type { GroupDetail, MemberInfo } from "../../lib/types";
 import { similarNames } from "./utils";
 export function MembersTab({
@@ -21,23 +21,27 @@ export function MembersTab({
   onCopyInvite: () => void;
   onChanged: () => void;
   onOpenMember: (m: MemberInfo) => void;
-  onToast: (msg: string) => void;
+  onToast: (msg: string, tone?: "success" | "error") => void;
 }) {
   const { group, members } = detail;
   const active = members.filter((m) => m.status === "active");
   const ex = members.filter((m) => m.status === "ex_member");
   const [ghostOpen, setGhostOpen] = useState(false);
   const [claiming, setClaiming] = useState(false);
-  const matchingGhosts = active.filter((m) => m.isGhost && m.userId !== myUserId && similarNames(m.name, myName));
+  const [kickTarget, setKickTarget] = useState<{ userId: string; name: string } | null>(null);
+  const [kicking, setKicking] = useState(false);
+  const matchingGhosts = isAdmin
+    ? active.filter((m) => m.isGhost && m.userId !== myUserId && similarNames(m.name, myName))
+    : [];
 
   async function claimGhost(ghost: MemberInfo) {
     setClaiming(true);
     try {
       await api.post(`/groups/${group.id}/claim-ghost`, { ghostUserId: ghost.userId });
       onChanged();
-      onToast(`Perfil de ${ghost.name} reclamado. Su historial ahora es tuyo`);
+      onToast(`Perfil de ${ghost.name} reclamado. Su historial ahora es tuyo`, "success");
     } catch (err) {
-      alert(err instanceof ApiError ? err.message : "Error");
+      onToast(err instanceof ApiError ? err.message : "Error al reclamar el perfil", "error");
     } finally {
       setClaiming(false);
     }
@@ -48,14 +52,15 @@ export function MembersTab({
       const res = await api.post<{ claimUrl: string }>(
         `/groups/${group.id}/ghost-members/${ghost.userId}/claim-token`
       );
-      try {
-        await navigator.clipboard.writeText(res.claimUrl);
-      } catch {
-        window.prompt("Copia este texto:", res.claimUrl);
-      }
-      onToast("Enlace de reclamación copiado. Compártelo con esa persona");
+      const copied = await copyToClipboard(res.claimUrl);
+      onToast(
+        copied
+          ? "Enlace de reclamación copiado. Compártelo con esa persona"
+          : `No se pudo copiar automáticamente: ${res.claimUrl}`,
+        copied ? "success" : "error"
+      );
     } catch (err) {
-      alert(err instanceof ApiError ? err.message : "Error");
+      onToast(err instanceof ApiError ? err.message : "Error al generar enlace", "error");
     }
   }
 
@@ -64,17 +69,25 @@ export function MembersTab({
       await api.post(`/groups/${group.id}/members/${userId}/role`, { role });
       onChanged();
     } catch (err) {
-      alert(err instanceof ApiError ? err.message : "Error");
+      onToast(err instanceof ApiError ? err.message : "Error al cambiar el rol", "error");
     }
   }
 
-  async function removeMember(userId: string, name: string) {
-    if (!confirm(`¿Expulsar a ${name} del grupo?`)) return;
+  function removeMember(userId: string, name: string) {
+    setKickTarget({ userId, name });
+  }
+
+  async function confirmRemoveMember() {
+    if (!kickTarget) return;
+    setKicking(true);
     try {
-      await api.delete(`/groups/${group.id}/members/${userId}`);
+      await api.delete(`/groups/${group.id}/members/${kickTarget.userId}`);
+      setKickTarget(null);
       onChanged();
     } catch (err) {
-      alert(err instanceof ApiError ? err.message : "Error");
+      onToast(err instanceof ApiError ? err.message : "Error al expulsar al miembro", "error");
+    } finally {
+      setKicking(false);
     }
   }
 
@@ -194,6 +207,16 @@ export function MembersTab({
       {ghostOpen ? (
         <AddGhostModal open onClose={() => setGhostOpen(false)} groupId={group.id} onCreated={onChanged} />
       ) : null}
+
+      <ConfirmModal
+        open={Boolean(kickTarget)}
+        onClose={() => setKickTarget(null)}
+        onConfirm={confirmRemoveMember}
+        title="Expulsar miembro"
+        description={`¿Seguro que quieres expulsar a ${kickTarget?.name ?? ""} del grupo?`}
+        confirmLabel="Expulsar"
+        loading={kicking}
+      />
     </div>
   );
 }

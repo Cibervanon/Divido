@@ -5,7 +5,7 @@ import { compressImageToJpeg } from "../lib/compressImage";
 import { useAuth } from "../lib/auth";
 import { analyticsEnabled, acceptAnalyticsConsent, declineAnalyticsConsent, getAnalyticsConsent } from "../lib/analytics";
 import { getStoredTheme, setStoredTheme, THEMES, type ThemeId } from "../lib/theme";
-import { Avatar, Button, Input, Modal, Spinner, VerifiedBadge } from "./ui";
+import { Avatar, Button, ConfirmModal, Input, Modal, Spinner, VerifiedBadge } from "./ui";
 import type { NotificationPreferences } from "../lib/types";
 
 function SectionHeader({
@@ -305,13 +305,14 @@ export function ProfileModal({ open, onClose }: { open: boolean; onClose: () => 
     }
   }
 
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+
   async function deleteAccount() {
-    if (!confirm("¿Seguro que quieres eliminar tu cuenta? Se cerrará tu sesión en todos los dispositivos.")) return;
-    if (!confirm("Última confirmación: tu perfil se anonimizará definitivamente y no podrás recuperarla. Tus saldos quedarán congelados como exmiembro.")) return;
     setDeleting(true);
     setError("");
     try {
       await api.delete("/users/me");
+      setConfirmDeleteOpen(false);
       onClose();
       logout();
     } catch (err) {
@@ -605,7 +606,7 @@ export function ProfileModal({ open, onClose }: { open: boolean; onClose: () => 
               Tu perfil se anonimiza definitivamente y se cierra la sesión en todos los dispositivos. Tus saldos en cada
               grupo quedarán congelados como exmiembro y el histórico se conserva para el resto.
             </p>
-            <Button variant="danger" className="mt-2 w-full !bg-rose-500/15 !text-rose-300 hover:!bg-rose-500/25" onClick={() => void deleteAccount()} loading={deleting}>
+            <Button variant="danger" className="mt-2 w-full !bg-rose-500/15 !text-rose-300 hover:!bg-rose-500/25" onClick={() => setConfirmDeleteOpen(true)} loading={deleting}>
               Eliminar mi cuenta
             </Button>
 </div>
@@ -613,6 +614,27 @@ export function ProfileModal({ open, onClose }: { open: boolean; onClose: () => 
 
          {error ? <p className="text-xs text-rose-400">{error}</p> : null}
       </div>
+
+      <ConfirmModal
+        open={confirmDeleteOpen}
+        onClose={() => setConfirmDeleteOpen(false)}
+        onConfirm={deleteAccount}
+        title="Eliminar cuenta definitivamente"
+        confirmLabel="Eliminar cuenta"
+        requireText="ELIMINAR"
+        loading={deleting}
+        description={
+          <div className="space-y-2">
+            <p>
+              Esta acción es irreversible. Se cerrará tu sesión en todos los dispositivos y tu perfil se anonimizará
+              definitivamente.
+            </p>
+            <p className="text-xs text-slate-400">
+              Tus saldos en cada grupo activo quedarán congelados como exmiembro para preservar el historial común.
+            </p>
+          </div>
+        }
+      />
     </Modal>
   );
 }

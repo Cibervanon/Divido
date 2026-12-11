@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, ApiError } from "../../lib/api";
-import { Avatar, Button, EmptyState, Input, Modal, Money } from "../../components/ui";
+import { Avatar, Button, ConfirmModal, EmptyState, Input, Modal, Money } from "../../components/ui";
 import type { PotContributionDto } from "../../lib/types";
 import { fmtDate } from "./utils";
 export function PotTab({
@@ -13,6 +13,7 @@ export function PotTab({
   onChanged,
   onNew,
   onOpenExpense,
+  onToast,
 }: {
   balance: number;
   contributions: PotContributionDto[];
@@ -34,14 +35,26 @@ export function PotTab({
   onChanged: () => void;
   onNew: () => void;
   onOpenExpense?: (expenseId: string) => void;
+  onToast?: (msg: string, tone?: "success" | "error") => void;
 }) {
-  async function removeContribution(contribution: PotContributionDto) {
-    if (!confirm(`¿Eliminar la aportación de ${contribution.userName}?`)) return;
+  const [deleteTarget, setDeleteTarget] = useState<PotContributionDto | null>(null);
+  const [deleting, setDeleting] = useState(false);
+
+  function removeContribution(contribution: PotContributionDto) {
+    setDeleteTarget(contribution);
+  }
+
+  async function confirmRemoveContribution() {
+    if (!deleteTarget) return;
+    setDeleting(true);
     try {
-      await api.delete(`/groups/${contribution.groupId}/common-pot/contributions/${contribution.id}`);
+      await api.delete(`/groups/${deleteTarget.groupId}/common-pot/contributions/${deleteTarget.id}`);
+      setDeleteTarget(null);
       onChanged();
     } catch (err) {
-      alert(err instanceof ApiError ? err.message : "Error");
+      onToast?.(err instanceof ApiError ? err.message : "Error al eliminar la aportación", "error");
+    } finally {
+      setDeleting(false);
     }
   }
 
@@ -140,6 +153,16 @@ export function PotTab({
       <p className="text-center text-[11px] text-slate-600">
         Las aportaciones al bote no afectan al balance de gastos compartidos.
       </p>
+
+      <ConfirmModal
+        open={Boolean(deleteTarget)}
+        onClose={() => setDeleteTarget(null)}
+        onConfirm={confirmRemoveContribution}
+        title="Eliminar aportación"
+        description={`¿Seguro que quieres eliminar la aportación de ${deleteTarget?.userName ?? ""}?`}
+        confirmLabel="Eliminar"
+        loading={deleting}
+      />
     </div>
   );
 }

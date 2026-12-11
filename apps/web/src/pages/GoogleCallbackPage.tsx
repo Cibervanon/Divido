@@ -6,6 +6,7 @@ import { Spinner } from "../components/ui";
 export default function GoogleCallbackPage() {
   const [params] = useSearchParams();
   const code = params.get("code");
+  const state = params.get("state");
   const navigate = useNavigate();
   const { user, exchangeGoogleCode } = useAuth();
   const done = useRef(false);
@@ -14,13 +15,13 @@ export default function GoogleCallbackPage() {
     if (!code || done.current) return;
     done.current = true;
     const redirectUri = `${window.location.origin}/auth/google/callback`;
-    exchangeGoogleCode(code, redirectUri)
+    exchangeGoogleCode(code, redirectUri, state)
       .then(() => navigate("/", { replace: true }))
       .catch((err) => {
         const msg = err instanceof ApiError ? err.message : "Error al iniciar sesión con Google";
         navigate(`/login?error=${encodeURIComponent(msg)}`, { replace: true });
       });
-  }, [code, exchangeGoogleCode, navigate]);
+  }, [code, state, exchangeGoogleCode, navigate]);
 
   if (user) return <Navigate to="/" replace />;
   if (!code) return <Navigate to="/login" replace />;

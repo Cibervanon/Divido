@@ -1,17 +1,19 @@
-import { Suspense, useEffect, Component, ErrorInfo, ReactNode } from "react";
+import { lazy, Suspense, useEffect, Component, ErrorInfo, ReactNode } from "react";
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { useAuth } from "./lib/auth";
 import { Spinner } from "./components/ui";
 import { analyticsEnabled, track } from "./lib/analytics";
-import { OnboardingModal } from "./components/OnboardingModal";
 import { PWAInstallBanner } from "./components/PWAInstallBanner";
 import { GuidedTourProviderWithSetter } from "./components/GuidedTourPortal";
 import { HelpProvider } from "./components/HelpButton";
-import { HelpModal } from "./components/HelpModal";
 import {
   pageChunks,
   prefetchRouteChunks,
 } from "./lib/routeChunks";
+
+const OnboardingModal = lazy(() =>
+  import("./components/OnboardingModal").then((m) => ({ default: m.OnboardingModal }))
+);
 
 class ErrorBoundary extends Component<{ children: ReactNode; fallback?: ReactNode }, { hasError: boolean; error: Error | null }> {
   state = { hasError: false, error: null as Error | null };
@@ -78,7 +80,11 @@ function Protected({ children }: { children: ReactNode }) {
   return (
     <GuidedTourProviderWithSetter>
       {children}
-      {showOnboarding && <OnboardingModal />}
+      {showOnboarding && (
+        <Suspense fallback={null}>
+          <OnboardingModal />
+        </Suspense>
+      )}
       <PWAInstallBanner />
     </GuidedTourProviderWithSetter>
   );
@@ -104,11 +110,15 @@ function ChunkPrefetcher() {
 export default function App() {
   return (
     <HelpProvider>
+      <a href="#main-content" className="skip-link">
+        Saltar al contenido principal
+      </a>
       <ErrorBoundary>
-        <Suspense fallback={<FullScreenSpinner />}>
-          <ChunkPrefetcher />
-          <PageviewTracker />
-          <Routes>
+        <div id="main-content" tabIndex={-1} className="min-h-full focus:outline-none">
+          <Suspense fallback={<FullScreenSpinner />}>
+            <ChunkPrefetcher />
+            <PageviewTracker />
+            <Routes>
           <Route path="/login" element={<LoginPage />} />
           <Route path="/forgot-password" element={<ForgotPasswordPage />} />
           <Route path="/reset-password" element={<ResetPasswordPage />} />
@@ -137,7 +147,8 @@ export default function App() {
           />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
-        </Suspense>
+          </Suspense>
+        </div>
       </ErrorBoundary>
     </HelpProvider>
   );

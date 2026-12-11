@@ -88,13 +88,16 @@ export function GuidedTour() {
   const handleSkip = useCallback(() => skipTour(), [skipTour]);
   const handleClose = useCallback(() => skipTour(), [skipTour]);
 
-  // Keyboard shortcuts: T to open tour, ? for help, arrows for navigation, R to reset
+  // Keyboard shortcuts: T to open tour, ? for help, arrows for navigation (R to reset only in dev)
   useEffect(() => {
+    const isEditableTarget = (target: EventTarget | null) =>
+      target instanceof HTMLInputElement ||
+      target instanceof HTMLTextAreaElement ||
+      target instanceof HTMLSelectElement ||
+      (target instanceof HTMLElement && target.isContentEditable);
+
     const handleKey = (e: KeyboardEvent) => {
-      // Don't trigger if user is typing in an input
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) {
-        return;
-      }
+      if (isEditableTarget(e.target)) return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
 
       switch (e.key) {
@@ -113,11 +116,12 @@ export function GuidedTour() {
           break;
         case 'r':
         case 'R':
-          // Reset tour: clear localStorage and reopen
-          e.preventDefault();
-          localStorage.removeItem("divido.tour_completed");
-          localStorage.removeItem("divido.tour_first_visit");
-          openTour();
+          if (import.meta.env.DEV) {
+            e.preventDefault();
+            localStorage.removeItem("divido.tour_completed");
+            localStorage.removeItem("divido.tour_first_visit");
+            openTour();
+          }
           break;
         case 'ArrowRight':
           if (isOpen) {
@@ -143,20 +147,29 @@ export function GuidedTour() {
     return () => window.removeEventListener('keydown', handleKey);
   }, [isOpen, openTour, handleNext, handlePrev, handleSkip]);
 
-  // Toggle debug with D key
+  // Toggle debug with D key (only in development)
   useEffect(() => {
+    if (!import.meta.env.DEV) return;
     const handleKey = (e: KeyboardEvent) => {
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement ||
+        e.target instanceof HTMLSelectElement ||
+        (e.target instanceof HTMLElement && e.target.isContentEditable)
+      ) {
+        return;
+      }
       if (e.key === 'd' || e.key === 'D') {
-        if (e.ctrlKey || e.metaKey) return;
+        if (e.ctrlKey || e.metaKey || e.altKey) return;
         setShowDebug(!showDebug);
       }
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [showDebug]);
+  }, [showDebug, setShowDebug]);
 
-  // Render debug panel
-  const debugPanel = showDebug ? (
+  // Render debug panel (only in development)
+  const debugPanel = import.meta.env.DEV && showDebug ? (
     <div style={{
       position: 'fixed',
       bottom: 10,
@@ -197,7 +210,9 @@ export function GuidedTour() {
   if (!isOpen) return debugPanel;
   if (!currentStep) return debugPanel;
 
-  console.log('[Tour] Rendering step:', currentStep.id, 'targetRect:', targetRect);
+  if (import.meta.env.DEV) {
+    console.log('[Tour] Rendering step:', currentStep.id, 'targetRect:', targetRect);
+  }
 
   const content = (
     <>

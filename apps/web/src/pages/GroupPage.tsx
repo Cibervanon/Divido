@@ -1,25 +1,29 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api, ApiError } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { track } from "../lib/analytics";
 import { blobToDataUrl, compressImageToJpeg, dataUrlToBlob, isHeavyDataUrl } from "../lib/compressImage";
-import { Avatar, Button, GhostBadge, Modal, Money, Spinner, Tabs, Toast, VerifiedBadge } from "../components/ui";
-import { ExpenseModal } from "../components/ExpenseModal";
-import { PaymentModal } from "../components/PaymentModal";
+import { Avatar, Button, ConfirmModal, copyToClipboard, GhostBadge, Modal, Money, Spinner, Tabs, Toast, VerifiedBadge } from "../components/ui";
 import { PendingPaymentsCard } from "../components/PendingPaymentsCard";
 import { BalancesTab } from "./group/BalancesTab";
-import { HistoryTab } from "./group/HistoryTab";
-import { MembersTab } from "./group/MembersTab";
 import { ExpensesTab } from "./group/ExpensesTab";
-import { RecurringTab, NewRecurringModal } from "./group/RecurringTab";
-import { PotTab, NewContributionModal } from "./group/PotTab";
-import { SettingsModal } from "./group/SettingsModal";
-import { DebtsTab, NewDebtModal } from "./group/DebtsTab";
 import { useExpenseFilters } from "./group/hooks/useExpenseFilters";
 import { useGroupChannel } from "../hooks/useRealtime";
 import { useKeyboardShortcuts } from "../hooks/useKeyboardShortcuts";
 import { useTourOptionsSetter } from "../components/GuidedTourPortal";
+
+const ExpenseModal = lazy(() => import("../components/ExpenseModal").then((m) => ({ default: m.ExpenseModal })));
+const PaymentModal = lazy(() => import("../components/PaymentModal").then((m) => ({ default: m.PaymentModal })));
+const HistoryTab = lazy(() => import("./group/HistoryTab").then((m) => ({ default: m.HistoryTab })));
+const MembersTab = lazy(() => import("./group/MembersTab").then((m) => ({ default: m.MembersTab })));
+const RecurringTab = lazy(() => import("./group/RecurringTab").then((m) => ({ default: m.RecurringTab })));
+const NewRecurringModal = lazy(() => import("./group/RecurringTab").then((m) => ({ default: m.NewRecurringModal })));
+const PotTab = lazy(() => import("./group/PotTab").then((m) => ({ default: m.PotTab })));
+const NewContributionModal = lazy(() => import("./group/PotTab").then((m) => ({ default: m.NewContributionModal })));
+const SettingsModal = lazy(() => import("./group/SettingsModal").then((m) => ({ default: m.SettingsModal })));
+const DebtsTab = lazy(() => import("./group/DebtsTab").then((m) => ({ default: m.DebtsTab })));
+const NewDebtModal = lazy(() => import("./group/DebtsTab").then((m) => ({ default: m.NewDebtModal })));
 import type {
   BreakdownItem,
   ExpenseDto,
@@ -157,15 +161,16 @@ export default function GroupPage() {
   const [adminConfirm, setAdminConfirm] = useState<{ type: "edit" | "delete"; expense: ExpenseDto } | null>(null);
   const [breakdownTarget, setBreakdownTarget] = useState<MemberInfo | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [confirmLeaveOpen, setConfirmLeaveOpen] = useState(false);
+  const [leaving, setLeaving] = useState(false);
   const [memberDetail, setMemberDetail] = useState<{ member: MemberInfo; data: BreakdownItem[] } | null>(null);
-  const [toast, setToast] = useState("");
+  const [toast, setToast] = useState<{ msg: string; tone: "default" | "error" | "success" } | null>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  
 
-  function showToast(msg: string, _type?: "success" | "error") {
-    setToast(msg);
+  function showToast(msg: string, type?: "success" | "error") {
+    setToast({ msg, tone: type ?? "default" });
     if (toastTimer.current) clearTimeout(toastTimer.current);
-    toastTimer.current = setTimeout(() => setToast(""), 2200);
+    toastTimer.current = setTimeout(() => setToast(null), type === "error" ? 3500 : 2200);
   }
 
   useEffect(() => {
@@ -424,22 +429,28 @@ export default function GroupPage() {
 
   async function copyInvite() {
     if (!g.inviteUrl) return;
-    try {
-      await navigator.clipboard.writeText(g.inviteUrl);
-    } catch {
-      window.prompt("Copia este enlace de invitación:", g.inviteUrl);
-    }
+    const copied = await copyToClipboard(g.inviteUrl);
     track("invitacion_copiada", { groupId });
-    showToast("Enlace de invitación copiado");
+    showToast(
+      copied ? "Enlace de invitación copiado" : `No se pudo copiar automáticamente: ${g.inviteUrl}`,
+      copied ? "success" : "error"
+    );
   }
 
-  async function leaveGroup() {
-    if (!confirm("¿Abandonar este grupo? Tu balance quedará congelado y visible para los demás.")) return;
+  function leaveGroup() {
+    setConfirmLeaveOpen(true);
+  }
+
+  async function confirmLeaveGroup() {
+    setLeaving(true);
     try {
       await api.post(`/groups/${groupId}/leave`);
+      setConfirmLeaveOpen(false);
       navigate("/");
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Error");
+      showToast(err instanceof ApiError ? err.message : "Error al abandonar el grupo", "error");
+    } finally {
+      setLeaving(false);
     }
   }
 
@@ -656,73 +667,86 @@ export default function GroupPage() {
             <BalancesTab detail={detail} expenses={expenses} myUserId={user.id} onOpenMember={openBreakdown} onToast={showToast} />
           ) : null}
           {tab === "members" ? (
-            <MembersTab
-              detail={detail}
-              myUserId={user.id}
-              myName={user.name}
-              isAdmin={isAdmin}
-              onCopyInvite={copyInvite}
-              onChanged={load}
-              onOpenMember={openBreakdown}
-              onToast={showToast}
-            />
+            <Suspense fallback={<div className="flex justify-center py-12"><Spinner /></div>}>
+              <MembersTab
+                detail={detail}
+                myUserId={user.id}
+                myName={user.name}
+                isAdmin={isAdmin}
+                onCopyInvite={copyInvite}
+                onChanged={load}
+                onOpenMember={openBreakdown}
+                onToast={showToast}
+              />
+            </Suspense>
           ) : null}
           {tab === "history" ? (
-            <HistoryTab
-              events={history}
-              audit={audit}
-              currency={group.currency}
-              groupName={group.name}
-              memberName={memberName}
-              myUserId={user.id}
-              hasMore={historyPaging.hasMore}
-              loadingMore={loadingMoreHistory}
-              onLoadMore={() => void loadMoreHistory()}
-              onOpenExpense={(expenseId) => setEditTarget(expenses.find((e) => e.id === expenseId) ?? null)}
-              onAdd={openAddExpense}
-              members={detail.members}
-              onToast={showToast}
-            />
+            <Suspense fallback={<div className="flex justify-center py-12"><Spinner /></div>}>
+              <HistoryTab
+                events={history}
+                audit={audit}
+                currency={group.currency}
+                groupName={group.name}
+                memberName={memberName}
+                myUserId={user.id}
+                hasMore={historyPaging.hasMore}
+                loadingMore={loadingMoreHistory}
+                onLoadMore={() => void loadMoreHistory()}
+                onOpenExpense={(expenseId) => setEditTarget(expenses.find((e) => e.id === expenseId) ?? null)}
+                onAdd={openAddExpense}
+                members={detail.members}
+                onToast={showToast}
+              />
+            </Suspense>
           ) : null}
           {tab === "debts" && hasDebts ? (
-            <DebtsTab
-              debts={debts}
-              members={detail.members}
-              myUserId={user.id}
-              currency={group.currency}
-              onChanged={load}
-              onNew={() => setShowNewDebt(true)}
-            />
+            <Suspense fallback={<div className="flex justify-center py-12"><Spinner /></div>}>
+              <DebtsTab
+                debts={debts}
+                members={detail.members}
+                myUserId={user.id}
+                currency={group.currency}
+                onChanged={load}
+                onNew={() => setShowNewDebt(true)}
+                onToast={showToast}
+              />
+            </Suspense>
           ) : null}
           {tab === "pot" && hasPot ? (
-            <PotTab
-              balance={potBalance}
-              contributions={potContributions}
-              ledger={potLedger ?? []}
-              myUserId={user.id}
-              isAdmin={isAdmin}
-              currency={group.currency}
-              onChanged={load}
-              onNew={() => setShowNewContribution(true)}
-              onOpenExpense={(expenseId) => setEditTarget(expenses.find(e => e.id === expenseId)!) }
-            />
+            <Suspense fallback={<div className="flex justify-center py-12"><Spinner /></div>}>
+              <PotTab
+                balance={potBalance}
+                contributions={potContributions}
+                ledger={potLedger ?? []}
+                myUserId={user.id}
+                isAdmin={isAdmin}
+                currency={group.currency}
+                onChanged={load}
+                onNew={() => setShowNewContribution(true)}
+                onOpenExpense={(expenseId) => setEditTarget(expenses.find(e => e.id === expenseId) ?? null)}
+                onToast={showToast}
+              />
+            </Suspense>
           ) : null}
           {tab === "recurring" && hasRecurring ? (
-            <RecurringTab
-              expenses={recurringExpenses}
-              myUserId={user.id}
-              isAdmin={isAdmin}
-              currency={group.currency}
-              onChanged={load}
-              onNew={() => setShowNewRecurring(true)}
-              onGenerate={(re) =>
-                openAddExpense({
-                  description: re.title,
-                  amount: String(re.amount),
-                  payerId: re.responsibleId,
-                })
-              }
-            />
+            <Suspense fallback={<div className="flex justify-center py-12"><Spinner /></div>}>
+              <RecurringTab
+                expenses={recurringExpenses}
+                myUserId={user.id}
+                isAdmin={isAdmin}
+                currency={group.currency}
+                onChanged={load}
+                onNew={() => setShowNewRecurring(true)}
+                onGenerate={(re) =>
+                  openAddExpense({
+                    description: re.title,
+                    amount: String(re.amount),
+                    payerId: re.responsibleId,
+                  })
+                }
+                onToast={showToast}
+              />
+            </Suspense>
           ) : null}
         </div>
       </main>
@@ -749,48 +773,54 @@ export default function GroupPage() {
         </button>
       </div>
 
-      <ExpenseModal
-        open={showAddExpense}
-        onClose={() => {
-          setShowAddExpense(false);
-          setExpensePrefill(null);
-        }}
-        groupId={group.id}
-        groupCurrency={group.currency}
-        members={detail.members}
-        defaultPayerId={expensePrefill?.payerId ?? user.id}
-        defaultDescription={expensePrefill?.description ?? ""}
-        defaultAmount={expensePrefill?.amount ?? ""}
-        hasPot={hasPot}
-        potBalance={potBalance}
-        onCreated={handleExpenseCreated}
-      />
+      <Suspense fallback={null}>
+        {showAddExpense ? (
+          <ExpenseModal
+            open={showAddExpense}
+            onClose={() => {
+              setShowAddExpense(false);
+              setExpensePrefill(null);
+            }}
+            groupId={group.id}
+            groupCurrency={group.currency}
+            members={detail.members}
+            defaultPayerId={expensePrefill?.payerId ?? user.id}
+            defaultDescription={expensePrefill?.description ?? ""}
+            defaultAmount={expensePrefill?.amount ?? ""}
+            hasPot={hasPot}
+            potBalance={potBalance}
+            onCreated={handleExpenseCreated}
+          />
+        ) : null}
 
-      <PaymentModal
-        open={showPayment}
-        onClose={() => setShowPayment(false)}
-        groupId={group.id}
-        members={detail.members}
-        me={user.id}
-        onCreated={handleExpenseCreated}
-      />
+        {showPayment ? (
+          <PaymentModal
+            open={showPayment}
+            onClose={() => setShowPayment(false)}
+            groupId={group.id}
+            members={detail.members}
+            me={user.id}
+            onCreated={handleExpenseCreated}
+          />
+        ) : null}
 
-      {editTarget ? (
-        <ExpenseModal
-          open={Boolean(editTarget)}
-          onClose={() => setEditTarget(null)}
-          groupId={group.id}
-          groupCurrency={group.currency}
-          members={detail.members}
-          defaultPayerId={user.id}
-          hasPot={hasPot}
-          potBalance={potBalance}
-          onCreated={handleExpenseCreated}
-          expense={editTarget}
-          locked={!editTarget.editable}
-          adminOverride={isAdmin && !editTarget.editable}
-        />
-      ) : null}
+        {editTarget ? (
+          <ExpenseModal
+            open={Boolean(editTarget)}
+            onClose={() => setEditTarget(null)}
+            groupId={group.id}
+            groupCurrency={group.currency}
+            members={detail.members}
+            defaultPayerId={user.id}
+            hasPot={hasPot}
+            potBalance={potBalance}
+            onCreated={handleExpenseCreated}
+            expense={editTarget}
+            locked={!editTarget.editable}
+            adminOverride={isAdmin && !editTarget.editable}
+          />
+        ) : null}
+      </Suspense>
 
       <Modal
         open={Boolean(deleteTarget)}
@@ -838,14 +868,50 @@ export default function GroupPage() {
         </Modal>
       )}
 
-      <SettingsModal
-        open={settingsOpen}
-        onClose={() => setSettingsOpen(false)}
-        detail={detail}
-        isAdmin={isAdmin}
-        onLeave={leaveGroup}
-        onChanged={load}
-      />
+      <Suspense fallback={null}>
+        {settingsOpen ? (
+          <SettingsModal
+            open={settingsOpen}
+            onClose={() => setSettingsOpen(false)}
+            detail={detail}
+            isAdmin={isAdmin}
+            onLeave={leaveGroup}
+            onChanged={load}
+          />
+        ) : null}
+
+        {showNewDebt ? (
+          <NewDebtModal
+            open={showNewDebt}
+            onClose={() => setShowNewDebt(false)}
+            groupId={group.id}
+            currency={group.currency}
+            members={detail.members}
+            onCreated={load}
+          />
+        ) : null}
+
+        {showNewContribution ? (
+          <NewContributionModal
+            open={showNewContribution}
+            onClose={() => setShowNewContribution(false)}
+            groupId={group.id}
+            currency={group.currency}
+            onCreated={load}
+          />
+        ) : null}
+
+        {showNewRecurring ? (
+          <NewRecurringModal
+            open={showNewRecurring}
+            onClose={() => setShowNewRecurring(false)}
+            groupId={group.id}
+            currency={group.currency}
+            members={detail.members}
+            onCreated={load}
+          />
+        ) : null}
+      </Suspense>
 
       <MemberDetailModal
         data={memberDetail}
@@ -853,33 +919,17 @@ export default function GroupPage() {
         currency={group.currency}
       />
 
-      <NewDebtModal
-        open={showNewDebt}
-        onClose={() => setShowNewDebt(false)}
-        groupId={group.id}
-        currency={group.currency}
-        members={detail.members}
-        onCreated={load}
+      <ConfirmModal
+        open={confirmLeaveOpen}
+        onClose={() => setConfirmLeaveOpen(false)}
+        onConfirm={confirmLeaveGroup}
+        title="Abandonar grupo"
+        description="¿Seguro que quieres abandonar este grupo? Tu balance quedará congelado y visible para los demás miembros."
+        confirmLabel="Abandonar grupo"
+        loading={leaving}
       />
 
-      <NewContributionModal
-        open={showNewContribution}
-        onClose={() => setShowNewContribution(false)}
-        groupId={group.id}
-        currency={group.currency}
-        onCreated={load}
-      />
-
-      <NewRecurringModal
-        open={showNewRecurring}
-        onClose={() => setShowNewRecurring(false)}
-        groupId={group.id}
-        currency={group.currency}
-        members={detail.members}
-        onCreated={load}
-      />
-
-      <Toast show={Boolean(toast)}>{toast}</Toast>
+      <Toast show={Boolean(toast)} tone={toast?.tone}>{toast?.msg}</Toast>
     </div>
   );
 }
