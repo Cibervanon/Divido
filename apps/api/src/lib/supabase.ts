@@ -177,7 +177,8 @@ export async function resolveReceiptUrls(
   return values.map((v) => {
     if (!v) return null;
     if (!v.startsWith(RECEIPT_SCHEME)) return v;
-    return pathToUrl.get(v.slice(RECEIPT_SCHEME.length)) ?? null;
+    const path = v.slice(RECEIPT_SCHEME.length);
+    return pathToUrl.get(path) ?? getCachedSignedUrl(path) ?? null;
   });
 }
 

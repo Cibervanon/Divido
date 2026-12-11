@@ -104,7 +104,7 @@ export const notificationRoutes: FastifyPluginAsync = async (app) => {
     const user = requireAuth(request);
     const body = request.body as { endpoint?: unknown };
     if (typeof body.endpoint === "string" && body.endpoint) {
-      await deletePushSubscription(request.db, body.endpoint);
+      await deletePushSubscription(request.db, body.endpoint, user.id);
     } else {
       await deletePushSubscriptionsForUser(request.db, user.id);
     }

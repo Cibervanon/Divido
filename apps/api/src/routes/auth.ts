@@ -16,6 +16,7 @@ import {
   googleAuthUrl,
   hashPassword,
   signToken,
+  verifyOAuthState,
   verifyPassword,
 } from "../auth.js";
 import { badRequest, conflict, unauthorized } from "../errors.js";
@@ -49,7 +50,7 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
     if (await findUserByEmail(request.db, normalized)) throw conflict("Ya existe una cuenta con ese email");
     const user = await createUser(request.db, {
       email: normalized,
-      passwordHash: hashPassword(password),
+      passwordHash: await hashPassword(password),
       name: name.trim(),
     });
     const verification = await sendVerificationEmail(request.db, normalized);
@@ -57,7 +58,7 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
       token: signToken(toAuthUser(user)),
       user: toAuthUser(user),
       emailSent: verification.sent,
-      verificationUrl: verification.verificationUrl,
+      ...(verification.verificationUrl ? { verificationUrl: verification.verificationUrl } : {}),
     };
   });
 
@@ -68,7 +69,7 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
       const { email, password } = request.body as { email?: string; password?: string };
       if (!email || !password) throw badRequest("Email y contraseña son obligatorios");
       const user = await findUserByEmail(request.db, email.toLowerCase().trim());
-      if (!user || !user.password_hash || !verifyPassword(password, user.password_hash)) {
+      if (!user || !user.password_hash || !(await verifyPassword(password, user.password_hash))) {
         throw unauthorized("Credenciales incorrectas");
       }
       return { token: signToken(toAuthUser(user)), user: toAuthUser(user) };
@@ -92,7 +93,7 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
     if (!user || !user.reset_token_expires || new Date(user.reset_token_expires).getTime() < Date.now()) {
       throw badRequest("Enlace de restablecimiento inválido o expirado");
     }
-    await updatePassword(request.db, user.id, hashPassword(password));
+    await updatePassword(request.db, user.id, await hashPassword(password));
     return { ok: true };
   });
 
@@ -120,8 +121,9 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
   });
 
   app.post("/api/auth/google", async (request) => {
-    const { code, redirect_uri } = request.body as { code?: string; redirect_uri?: string };
+    const { code, redirect_uri, state } = request.body as { code?: string; redirect_uri?: string; state?: string };
     if (!code) throw badRequest("Falta el código de autorización");
+    verifyOAuthState(state);
     const profile = await exchangeGoogleCode(code, redirect_uri ?? `${config.webOrigin}/auth/google/callback`);
     const existingBySub = await findUserByGoogleSub(request.db, profile.sub);
     if (existingBySub) {

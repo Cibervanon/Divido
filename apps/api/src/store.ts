@@ -325,55 +325,103 @@ export async function createGhostUser(
 export async function claimGhostUser(db: Db, ghostId: string, realUserId: string): Promise<void> {
   if (ghostId === realUserId) return;
 
-  await db.prepare("UPDATE expenses SET payer_id = ? WHERE payer_id = ?").run(realUserId, ghostId);
-  await db.prepare("UPDATE expenses SET created_by_id = ? WHERE created_by_id = ?").run(realUserId, ghostId);
-  await db.prepare("UPDATE expense_comments SET author_id = ? WHERE author_id = ?").run(realUserId, ghostId);
-  await db
-    .prepare(
-      "DELETE FROM expense_participants WHERE user_id = ? AND expense_id IN (SELECT expense_id FROM expense_participants WHERE user_id = ?)"
-    )
-    .run(ghostId, realUserId);
-  await db.prepare("UPDATE expense_participants SET user_id = ? WHERE user_id = ?").run(realUserId, ghostId);
-  await db.prepare("UPDATE payments SET from_user_id = ? WHERE from_user_id = ?").run(realUserId, ghostId);
-  await db.prepare("UPDATE payments SET to_user_id = ? WHERE to_user_id = ?").run(realUserId, ghostId);
-  await db.prepare("UPDATE payments SET created_by_id = ? WHERE created_by_id = ?").run(realUserId, ghostId);
-  await db.prepare("UPDATE modification_requests SET requester_id = ? WHERE requester_id = ?").run(realUserId, ghostId);
-  await db.prepare("UPDATE informal_debts SET creator_id = ? WHERE creator_id = ?").run(realUserId, ghostId);
-  await db.prepare("UPDATE informal_debts SET creditor_id = ? WHERE creditor_id = ?").run(realUserId, ghostId);
-  await db.prepare("UPDATE informal_debts SET debtor_id = ? WHERE debtor_id = ?").run(realUserId, ghostId);
-  await db
-    .prepare("UPDATE informal_debts SET winner_ids = replace(winner_ids, ?, ?) WHERE winner_ids LIKE ?")
-    .run(`"${ghostId}"`, `"${realUserId}"`, `%"${ghostId}"%`);
-  await db
-    .prepare("UPDATE informal_debts SET loser_ids = replace(loser_ids, ?, ?) WHERE loser_ids LIKE ?")
-    .run(`"${ghostId}"`, `"${realUserId}"`, `%"${ghostId}"%`);
-  await db.prepare("UPDATE group_events SET user_id = ? WHERE user_id = ?").run(realUserId, ghostId);
-  await db.prepare("UPDATE groups SET creator_id = ? WHERE creator_id = ?").run(realUserId, ghostId);
+  await db.transaction(async (tx) => {
+    await tx.prepare("UPDATE expenses SET payer_id = ? WHERE payer_id = ?").run(realUserId, ghostId);
+    await tx.prepare("UPDATE expenses SET created_by_id = ? WHERE created_by_id = ?").run(realUserId, ghostId);
+    await tx.prepare("UPDATE expense_comments SET author_id = ? WHERE author_id = ?").run(realUserId, ghostId);
 
-  const ghostMemberships = (await db
-    .prepare("SELECT group_id, status FROM group_members WHERE user_id = ?")
-    .all(ghostId)) as unknown as Array<{ group_id: string; status: MemberStatus }>;
-  for (const gm of ghostMemberships) {
-    const existing = (await db
-      .prepare("SELECT user_id, status FROM group_members WHERE group_id = ? AND user_id = ?")
-      .get(gm.group_id, realUserId)) as { user_id: string; status: MemberStatus } | undefined;
-    if (existing) {
-      await db.prepare("DELETE FROM group_members WHERE group_id = ? AND user_id = ?").run(gm.group_id, ghostId);
-      if (existing.status !== "active") {
-        await db
-          .prepare(
-            "UPDATE group_members SET status = 'active', left_at = NULL, frozen_balance = NULL, claim_token = NULL WHERE group_id = ? AND user_id = ?"
-          )
-          .run(gm.group_id, realUserId);
+    // En gastos compartidos por ambos, si hay cuotas personalizadas las sumamos antes de eliminar la fila del fantasma
+    const overlapping = (await tx
+      .prepare(
+        `SELECT g.expense_id, g.share_amount AS ghost_share, r.share_amount AS real_share
+         FROM expense_participants g
+         JOIN expense_participants r ON r.expense_id = g.expense_id AND r.user_id = ?
+         WHERE g.user_id = ?`
+      )
+      .all(realUserId, ghostId)) as unknown as Array<{
+      expense_id: string;
+      ghost_share: number | null;
+      real_share: number | null;
+    }>;
+    for (const row of overlapping) {
+      if (row.ghost_share != null && row.real_share != null) {
+        const merged = Math.round((row.real_share + row.ghost_share) * 100) / 100;
+        await tx
+          .prepare("UPDATE expense_participants SET share_amount = ? WHERE expense_id = ? AND user_id = ?")
+          .run(merged, row.expense_id, realUserId);
       }
-    } else {
-      await db
-        .prepare("UPDATE group_members SET user_id = ?, claim_token = NULL WHERE group_id = ? AND user_id = ?")
-        .run(realUserId, gm.group_id, ghostId);
+      await tx
+        .prepare("DELETE FROM expense_participants WHERE expense_id = ? AND user_id = ?")
+        .run(row.expense_id, ghostId);
     }
-  }
+    await tx.prepare("UPDATE expense_participants SET user_id = ? WHERE user_id = ?").run(realUserId, ghostId);
 
-  await db.prepare("DELETE FROM users WHERE id = ?").run(ghostId);
+    await tx.prepare("UPDATE payments SET from_user_id = ? WHERE from_user_id = ?").run(realUserId, ghostId);
+    await tx.prepare("UPDATE payments SET to_user_id = ? WHERE to_user_id = ?").run(realUserId, ghostId);
+    await tx.prepare("UPDATE payments SET created_by_id = ? WHERE created_by_id = ?").run(realUserId, ghostId);
+    await tx.prepare("UPDATE modification_requests SET requester_id = ? WHERE requester_id = ?").run(realUserId, ghostId);
+    await tx.prepare("UPDATE informal_debts SET creator_id = ? WHERE creator_id = ?").run(realUserId, ghostId);
+    await tx.prepare("UPDATE informal_debts SET creditor_id = ? WHERE creditor_id = ?").run(realUserId, ghostId);
+    await tx.prepare("UPDATE informal_debts SET debtor_id = ? WHERE debtor_id = ?").run(realUserId, ghostId);
+
+    // Reemplazo y deduplicación segura en winner_ids / loser_ids de piques
+    const affectedDebts = (await tx
+      .prepare("SELECT id, winner_ids, loser_ids FROM informal_debts WHERE winner_ids LIKE ? OR loser_ids LIKE ?")
+      .all(`%"${ghostId}"%`, `%"${ghostId}"%`)) as unknown as Array<{
+      id: string;
+      winner_ids: string;
+      loser_ids: string;
+    }>;
+    for (const d of affectedDebts) {
+      const parseIds = (raw: string): string[] => {
+        try {
+          const arr = JSON.parse(raw);
+          return Array.isArray(arr) ? arr.map((x) => (x === ghostId ? realUserId : String(x))) : [];
+        } catch {
+          return [];
+        }
+      };
+      const winners = [...new Set(parseIds(d.winner_ids))];
+      const winnerSet = new Set(winners);
+      const losers = [...new Set(parseIds(d.loser_ids))].filter((id) => !winnerSet.has(id));
+      await tx
+        .prepare("UPDATE informal_debts SET winner_ids = ?, loser_ids = ? WHERE id = ?")
+        .run(JSON.stringify(winners), JSON.stringify(losers), d.id);
+    }
+
+    await tx.prepare("UPDATE group_events SET user_id = ? WHERE user_id = ?").run(realUserId, ghostId);
+    await tx.prepare("UPDATE groups SET creator_id = ? WHERE creator_id = ?").run(realUserId, ghostId);
+    await tx.prepare("UPDATE common_pot_contributions SET user_id = ? WHERE user_id = ?").run(realUserId, ghostId);
+    await tx.prepare("UPDATE recurring_expenses SET responsible_id = ? WHERE responsible_id = ?").run(realUserId, ghostId);
+    await tx.prepare("UPDATE recurring_expenses SET payer_id = ? WHERE payer_id = ?").run(realUserId, ghostId);
+    await tx.prepare("UPDATE recurring_expenses SET created_by = ? WHERE created_by = ?").run(realUserId, ghostId);
+    await tx.prepare("UPDATE audit_log SET actor_id = ? WHERE actor_id = ?").run(realUserId, ghostId);
+
+    const ghostMemberships = (await tx
+      .prepare("SELECT group_id, status FROM group_members WHERE user_id = ?")
+      .all(ghostId)) as unknown as Array<{ group_id: string; status: MemberStatus }>;
+    for (const gm of ghostMemberships) {
+      const existing = (await tx
+        .prepare("SELECT user_id, status FROM group_members WHERE group_id = ? AND user_id = ?")
+        .get(gm.group_id, realUserId)) as { user_id: string; status: MemberStatus } | undefined;
+      if (existing) {
+        await tx.prepare("DELETE FROM group_members WHERE group_id = ? AND user_id = ?").run(gm.group_id, ghostId);
+        if (existing.status !== "active") {
+          await tx
+            .prepare(
+              "UPDATE group_members SET status = 'active', left_at = NULL, frozen_balance = NULL, claim_token = NULL WHERE group_id = ? AND user_id = ?"
+            )
+            .run(gm.group_id, realUserId);
+        }
+      } else {
+        await tx
+          .prepare("UPDATE group_members SET user_id = ?, claim_token = NULL WHERE group_id = ? AND user_id = ?")
+          .run(realUserId, gm.group_id, ghostId);
+      }
+    }
+
+    await tx.prepare("DELETE FROM users WHERE id = ?").run(ghostId);
+  });
 }
 
 export async function setMembershipClaimToken(
@@ -1303,8 +1351,12 @@ export async function upsertPushSubscription(
     .run(randomUUID(), userId, endpoint, JSON.stringify(keys), new Date().toISOString());
 }
 
-export async function deletePushSubscription(db: Db, endpoint: string): Promise<void> {
-  await db.prepare("DELETE FROM push_subscriptions WHERE endpoint = ?").run(endpoint);
+export async function deletePushSubscription(db: Db, endpoint: string, userId?: string): Promise<void> {
+  if (userId) {
+    await db.prepare("DELETE FROM push_subscriptions WHERE endpoint = ? AND user_id = ?").run(endpoint, userId);
+  } else {
+    await db.prepare("DELETE FROM push_subscriptions WHERE endpoint = ?").run(endpoint);
+  }
 }
 
 export async function deletePushSubscriptionsForUser(db: Db, userId: string): Promise<void> {
@@ -1628,39 +1680,41 @@ export async function updateExpense(
     isCustomIcon?: boolean;
   }
 ): Promise<ExpenseRow> {
-  const current = (await getExpense(db, expenseId))!;
-  const now = new Date().toISOString();
-  await db
-    .prepare(
-      `UPDATE expenses SET
-         description = ?, amount = ?, currency = ?, exchange_rate = ?, amount_group = ?, payer_id = ?, paid_from_pot = ?, receipt_url = ?, category = ?, icon_name = ?, is_custom_icon = ?, updated_at = ?
-       WHERE id = ?`
-    )
-    .run(
-      patch.description ?? current.description,
-      patch.amount ?? current.amount,
-      patch.currency ?? current.currency,
-      patch.exchangeRate ?? current.exchange_rate,
-      patch.amountGroup ?? current.amount_group,
-      patch.payerId === undefined ? current.payer_id : patch.payerId,
-      (patch.paidFromPot ?? Boolean(current.paid_from_pot)) ? 1 : 0,
-      patch.receiptUrl === undefined ? current.receipt_url : patch.receiptUrl,
-      patch.category ?? current.category,
-      patch.iconName ?? current.icon_name,
-      patch.isCustomIcon === undefined ? current.is_custom_icon : (patch.isCustomIcon ? 1 : 0),
-      now,
-      expenseId
-    );
-  if (patch.participants) {
-    await db.prepare("DELETE FROM expense_participants WHERE expense_id = ?").run(expenseId);
-    const ins = db.prepare(
-      "INSERT INTO expense_participants (expense_id, user_id, share_amount) VALUES (?, ?, ?)"
-    );
-    for (const p of patch.participants) {
-      await ins.run(expenseId, p, patch.shares?.[p] ?? null);
+  return db.transaction(async (tx) => {
+    const current = (await getExpense(tx, expenseId))!;
+    const now = new Date().toISOString();
+    await tx
+      .prepare(
+        `UPDATE expenses SET
+           description = ?, amount = ?, currency = ?, exchange_rate = ?, amount_group = ?, payer_id = ?, paid_from_pot = ?, receipt_url = ?, category = ?, icon_name = ?, is_custom_icon = ?, updated_at = ?
+         WHERE id = ?`
+      )
+      .run(
+        patch.description ?? current.description,
+        patch.amount ?? current.amount,
+        patch.currency ?? current.currency,
+        patch.exchangeRate ?? current.exchange_rate,
+        patch.amountGroup ?? current.amount_group,
+        patch.payerId === undefined ? current.payer_id : patch.payerId,
+        (patch.paidFromPot ?? Boolean(current.paid_from_pot)) ? 1 : 0,
+        patch.receiptUrl === undefined ? current.receipt_url : patch.receiptUrl,
+        patch.category ?? current.category,
+        patch.iconName ?? current.icon_name,
+        patch.isCustomIcon === undefined ? current.is_custom_icon : (patch.isCustomIcon ? 1 : 0),
+        now,
+        expenseId
+      );
+    if (patch.participants) {
+      await tx.prepare("DELETE FROM expense_participants WHERE expense_id = ?").run(expenseId);
+      const ins = tx.prepare(
+        "INSERT INTO expense_participants (expense_id, user_id, share_amount) VALUES (?, ?, ?)"
+      );
+      for (const p of patch.participants) {
+        await ins.run(expenseId, p, patch.shares?.[p] ?? null);
+      }
     }
-  }
-  return (await getExpense(db, expenseId))!;
+    return (await getExpense(tx, expenseId))!;
+  });
 }
 
 export async function deleteExpense(db: Db, expenseId: string): Promise<void> {
@@ -1776,8 +1830,13 @@ export async function autoAcceptPendingPayments(db: Db): Promise<PaymentRow[]> {
     .all(now)) as { id: string }[];
   const accepted: PaymentRow[] = [];
   for (const p of payments) {
-    const updated = await updatePaymentStatus(db, p.id, "accepted");
-    accepted.push(updated);
+    const res = await db
+      .prepare("UPDATE payments SET status = 'accepted' WHERE id = ? AND status = 'pending'")
+      .run(p.id);
+    if (res.changes > 0) {
+      const updated = await getPayment(db, p.id);
+      if (updated) accepted.push(updated);
+    }
   }
   return accepted;
 }

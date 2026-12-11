@@ -5,6 +5,7 @@ type GroupBalances = Awaited<ReturnType<typeof getGroupBalances>>;
 
 const balanceCache = new Map<string, { data: GroupBalances; computedAt: number }>();
 const inFlight = new Map<string, Promise<GroupBalances>>();
+const epochs = new Map<string, number>();
 const CACHE_TTL_MS = 60_000;
 
 const metrics = {
@@ -16,6 +17,7 @@ const metrics = {
 };
 
 export function invalidateBalanceCache(groupId: string): void {
+  epochs.set(groupId, (epochs.get(groupId) ?? 0) + 1);
   balanceCache.delete(groupId);
   inFlight.delete(groupId);
   metrics.invalidations++;
@@ -36,14 +38,21 @@ export async function getCachedBalances(db: Db, groupId: string): Promise<GroupB
   }
 
   const start = Date.now();
-  const promise = (async () => {
+  const startEpoch = epochs.get(groupId) ?? 0;
+  let promise!: Promise<GroupBalances>;
+  promise = (async () => {
     try {
       const data = await getGroupBalances(db, groupId);
       metrics.computeDurationMs += Date.now() - start;
-      balanceCache.set(groupId, { data, computedAt: Date.now() });
+      // Solo guardamos en caché si no hubo ninguna invalidación mientras se calculaba
+      if ((epochs.get(groupId) ?? 0) === startEpoch) {
+        balanceCache.set(groupId, { data, computedAt: Date.now() });
+      }
       return data;
     } finally {
-      inFlight.delete(groupId);
+      if (inFlight.get(groupId) === promise) {
+        inFlight.delete(groupId);
+      }
     }
   })();
 

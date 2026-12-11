@@ -176,15 +176,15 @@ function buildRawTransfers(
   activeIds: Set<string>,
   names: Record<string, string>
 ): SettlementTransfer[] {
-  const pairDebt = new Map<string, Map<string, number>>();
+  // Acumulamos por par canónico ordenado (a < b):
+  // valor > 0 significa que `a` debe a `b`; valor < 0 significa que `b` debe a `a`.
+  // Así se netean deudas cruzadas y se preservan los sobrepagos.
+  const pairNet = new Map<string, number>();
   const add = (from: string, to: string, amount: number) => {
-    if (!activeIds.has(from) || !activeIds.has(to) || amount === 0) return;
-    let m = pairDebt.get(from);
-    if (!m) {
-      m = new Map();
-      pairDebt.set(from, m);
-    }
-    m.set(to, round2((m.get(to) ?? 0) + amount));
+    if (!activeIds.has(from) || !activeIds.has(to) || from === to || amount === 0) return;
+    const [a, b, sign] = from < to ? [from, to, 1] : [to, from, -1];
+    const key = `${a}\0${b}`;
+    pairNet.set(key, (pairNet.get(key) ?? 0) + sign * amount);
   };
 
   for (const e of expenses) {
@@ -201,18 +201,18 @@ function buildRawTransfers(
   }
 
   const result: SettlementTransfer[] = [];
-  for (const [from, m] of pairDebt) {
-    for (const [to, amount] of m) {
-      if (amount > EPS) {
-        result.push({
-          fromUserId: from,
-          fromName: names[from] ?? "Usuario",
-          toUserId: to,
-          toName: names[to] ?? "Usuario",
-          amount,
-        });
-      }
-    }
+  for (const [key, net] of pairNet) {
+    const rounded = round2(net);
+    if (Math.abs(rounded) <= EPS) continue;
+    const [a, b] = key.split("\0");
+    const [from, to, amount] = rounded > 0 ? [a, b, rounded] : [b, a, round2(-rounded)];
+    result.push({
+      fromUserId: from,
+      fromName: names[from] ?? "Usuario",
+      toUserId: to,
+      toName: names[to] ?? "Usuario",
+      amount,
+    });
   }
   return result.sort((a, b) => b.amount - a.amount);
 }

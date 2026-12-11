@@ -301,7 +301,7 @@ CREATE TABLE IF NOT EXISTS audit_log (
   entity_type TEXT NOT NULL,
   entity_id TEXT NOT NULL,
   action TEXT NOT NULL,
-  actor_id TEXT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+  actor_id TEXT REFERENCES users(id) ON DELETE SET NULL,
   actor_name TEXT NOT NULL,
   diff TEXT,
   created_at TEXT NOT NULL
@@ -386,8 +386,10 @@ const MIGRATIONS = [
   "DO $$ BEGIN ALTER TABLE groups ADD CONSTRAINT chk_group_type CHECK (type IN ('open','closed')); EXCEPTION WHEN duplicate_object THEN END $$;",
   // Normalización: todo grupo existente debe tener estado 'open' por defecto
   "UPDATE groups SET type = 'open' WHERE type IS NULL OR type NOT IN ('open','closed')",
-  // Establecer auto_accept_at para pagos pendientes existentes (3 días desde creación)
-  "UPDATE payments SET auto_accept_at = (created_at::timestamptz + interval '3 days')::text WHERE status = 'pending' AND auto_accept_at IS NULL",
+  // Establecer auto_accept_at en formato ISO-8601 UTC para pagos pendientes existentes (3 días desde creación)
+  "UPDATE payments SET auto_accept_at = to_char((created_at::timestamptz + interval '3 days') AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') WHERE status = 'pending' AND (auto_accept_at IS NULL OR auto_accept_at LIKE '% %')",
+  // Permitir acciones del sistema (actor_id = NULL) en audit_log sin violar FK
+  "ALTER TABLE audit_log ALTER COLUMN actor_id DROP NOT NULL",
   // Baja de cuenta (GDPR): marca al usuario como eliminado sin romper las FKs contables
   "ALTER TABLE users ADD COLUMN IF NOT EXISTS deleted INTEGER NOT NULL DEFAULT 0",
   // Seguridad: activa Row Level Security en todas las tablas públicas. La API

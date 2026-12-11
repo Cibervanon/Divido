@@ -98,7 +98,7 @@ describe("Flujo de pago pendiente (create → pending → confirmar → accepted
     expect(payEvent!.status).toBe("accepted");
   });
 
-  it("un pago con comprobante nace directamente 'accepted'", async () => {
+  it("un pago con comprobante válido sigue 'pending' si el destinatario no tiene auto-confirmación", async () => {
     const res = await app.inject({
       method: "POST",
       url: `/api/groups/${G}/payments`,
@@ -106,7 +106,17 @@ describe("Flujo de pago pendiente (create → pending → confirmar → accepted
       payload: { toUserId: "u2", amount: 10, note: "Comp", proofUrl: "data:image/png;base64,aGVsbG8=" },
     });
     expect(res.statusCode).toBe(200);
-    expect(res.json<{ payment: { status: string } }>().payment.status).toBe("accepted");
+    expect(res.json<{ payment: { status: string } }>().payment.status).toBe("pending");
+  });
+
+  it("rechaza comprobantes con URL externa arbitraria (evita bypass de confirmación)", async () => {
+    const res = await app.inject({
+      method: "POST",
+      url: `/api/groups/${G}/payments`,
+      headers: token("u1"),
+      payload: { toUserId: "u2", amount: 10, note: "Fake", proofUrl: "https://example.com/fake.png" },
+    });
+    expect(res.statusCode).toBe(400);
   });
 });
 

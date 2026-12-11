@@ -19,16 +19,21 @@ import { invalidateBalanceCache } from "../balanceCache.js";
 import { logAudit } from "../audit.js";
 import { publishGroupEvent, resolveReceiptUrl } from "../lib/supabase.js";
 
-const HTTP_URL_RE = /^https?:\/\//i;
+const PROOF_SCHEME_RE = /^supabase:[a-zA-Z0-9/_-]{1,300}\.[a-z0-9]{2,6}$/;
 const DATA_IMAGE_RE = /^data:image\/[a-z+]+;base64,/i;
 const MAX_PROOF_BYTES = 5 * 1024 * 1024;
 const AUTO_ACCEPT_DAYS = 3;
 
-function parseProof(raw: unknown): string | null {
+function parseProof(raw: unknown, groupId: string): string | null {
   if (raw === undefined || raw === null) return null;
   const url = String(raw).trim();
   if (url === "") return null;
-  if (HTTP_URL_RE.test(url)) return url.slice(0, 2048);
+  if (url.startsWith("supabase:")) {
+    if (!PROOF_SCHEME_RE.test(url) || url.includes("..") || !url.startsWith(`supabase:${groupId}/`)) {
+      throw badRequest("Comprobante inválido");
+    }
+    return url;
+  }
   if (DATA_IMAGE_RE.test(url)) {
     const size = Math.ceil((url.length - url.indexOf(",") - 1) * 0.75);
     if (size > MAX_PROOF_BYTES) throw badRequest("La imagen es demasiado grande (máximo 5 MB)");
@@ -70,23 +75,14 @@ export const paymentRoutes: FastifyPluginAsync = async (app) => {
     if (!Number.isFinite(num) || num <= 0) throw badRequest("Importe inválido");
     const target = await getMemberRow(request.db, groupId, toUserId);
     if (!target || target.status !== "active") throw badRequest("El destinatario debe ser miembro activo");
-    const proof = parseProof(proofUrl);
+    const proof = parseProof(proofUrl, groupId);
     const rounded = round2(num);
 
     const recipient = await findUserById(request.db, toUserId);
     const autoConfirm = recipient?.auto_confirm_payments === 1;
 
-    let status: PaymentStatus = "pending";
-    let autoAcceptAt: string | null = null;
-
-    if (proof) {
-      status = "accepted";
-    } else if (autoConfirm) {
-      status = "accepted";
-    } else {
-      status = "pending";
-      autoAcceptAt = computeAutoAcceptAt();
-    }
+    const status: PaymentStatus = autoConfirm ? "accepted" : "pending";
+    const autoAcceptAt: string | null = autoConfirm ? null : computeAutoAcceptAt();
 
     const payment = await createPayment(request.db, {
       groupId,
@@ -193,18 +189,18 @@ export const paymentRoutes: FastifyPluginAsync = async (app) => {
     const { group } = await requireActiveMember(request, payment.group_id);
     if (payment.from_user_id !== user.id) throw forbidden("Solo el emisor del pago puede editarlo");
     if (payment.status !== "pending") throw conflict("Solo se pueden editar pagos en estado pendiente");
-    const parsedProof = proofUrl === undefined ? undefined : parseProof(proofUrl);
+    let nextAmount: number | undefined;
+    if (amount !== undefined) {
+      const num = Number(amount);
+      if (!Number.isFinite(num) || num <= 0) throw badRequest("Importe inválido");
+      nextAmount = round2(num);
+    }
+    const parsedProof = proofUrl === undefined ? undefined : parseProof(proofUrl, payment.group_id);
     const updated = await updatePayment(request.db, paymentId, {
-      amount: amount !== undefined ? round2(amount) : undefined,
-      note: note?.trim() || null,
+      amount: nextAmount,
+      note: note === undefined ? undefined : note.trim() || null,
       proofUrl: parsedProof,
     });
-    if (parsedProof && updated.status === "pending") {
-      const newStatus: PaymentStatus = "accepted";
-      await updatePaymentStatus(request.db, paymentId, newStatus);
-      invalidateBalanceCache(group.id);
-      publishGroupEvent(group.id, "payment.changed");
-    }
     await logAudit(request.db, {
       groupId: group.id,
       entityType: "payment",

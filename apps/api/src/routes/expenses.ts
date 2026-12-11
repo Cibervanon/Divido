@@ -123,7 +123,7 @@ export const expenseRoutes: FastifyPluginAsync = async (app) => {
     }
     const body = parseBody(createExpenseSchema, request.body) as CreateExpenseInput;
     const paidFromPot = body.paidFromPot ?? false;
-    const receiptUrl = parseReceiptUrl((request.body as any).receiptUrl);
+    const receiptUrl = parseReceiptUrl((request.body as any).receiptUrl, groupId);
     const category = parseCategory((request.body as any).category);
     const iconName = parseIconName((request.body as any).iconName);
     const isCustomIcon = (request.body as any).isCustomIcon === true;
@@ -245,7 +245,11 @@ if (expense.payer_id !== user.id && member.role !== "admin") {
     );
     const payerId = paidFromPot ? null : body.payerId ?? (expense.payer_id ?? user.id);
     if (payerId !== null && !activeIds.has(payerId)) throw badRequest("El pagador debe ser un miembro activo");
-    const participants = body.participants ?? (await expenseParticipantIds(request.db, expenseId)) as string[];
+    const participantsProvided = body.participants !== undefined;
+    const sharesProvided = body.shares !== undefined;
+    const participants = participantsProvided
+      ? body.participants!
+      : ((await expenseParticipantIds(request.db, expenseId)) as string[]);
     for (const p of participants) {
       if (!activeIds.has(p)) throw badRequest("Hay participantes que no son miembros activos");
     }
@@ -254,11 +258,9 @@ if (expense.payer_id !== user.id && member.role !== "admin") {
     if (!Number.isFinite(amount) || amount <= 0) throw badRequest("Importe inválido");
     const expenseCurrency = (body.currency ?? expense.currency).toUpperCase();
     const exchangeRate =
-      body.currency && body.currency.toUpperCase() !== group.currency
+      expenseCurrency !== group.currency
         ? Number(body.exchangeRate ?? expense.exchange_rate)
-        : expenseCurrency !== group.currency
-          ? expense.exchange_rate
-          : 1;
+        : 1;
     if (expenseCurrency !== group.currency && (!Number.isFinite(exchangeRate) || exchangeRate <= 0)) {
       throw badRequest("Tipo de cambio inválido");
     }
@@ -271,11 +273,26 @@ if (expense.payer_id !== user.id && member.role !== "admin") {
         throw badRequest("Saldo insuficiente en el bote común");
       }
     }
-    const receiptUrl = rawBody.receiptUrl !== undefined ? parseReceiptUrl(rawBody.receiptUrl) : expense.receipt_url;
-    const hasShares =
-      body.shares === undefined || body.shares === null
-        ? undefined
-        : parseShares(body.shares, participants, amountGroup);
+    const receiptUrl =
+      rawBody.receiptUrl !== undefined
+        ? parseReceiptUrl(rawBody.receiptUrl, expense.group_id)
+        : expense.receipt_url;
+    let nextParticipants: string[] | undefined;
+    let nextShares: Record<string, number> | null | undefined;
+    if (participantsProvided || sharesProvided) {
+      nextParticipants = participants;
+      nextShares =
+        body.shares === undefined || body.shares === null
+          ? undefined
+          : parseShares(body.shares, participants, amountGroup);
+    } else if (Math.abs(amountGroup - expense.amount_group) > EPS) {
+      const existingShares = await expenseParticipantShares(request.db, expenseId);
+      if (Object.keys(existingShares).length > 0) {
+        throw badRequest(
+          "Al cambiar el importe de un gasto con reparto personalizado debes indicar las nuevas cuotas"
+        );
+      }
+    }
     const category = body.category === undefined ? undefined : parseCategory(body.category);
     const iconName = body.iconName === undefined ? undefined : parseIconName(body.iconName);
     const isCustomIcon = body.isCustomIcon === undefined ? undefined : body.isCustomIcon === true;
@@ -286,8 +303,8 @@ if (expense.payer_id !== user.id && member.role !== "admin") {
       exchangeRate,
       amountGroup,
       payerId,
-      participants,
-      shares: hasShares,
+      participants: nextParticipants,
+      shares: nextShares,
       paidFromPot,
       receiptUrl,
       category,
@@ -367,9 +384,10 @@ if (expense.payer_id !== user.id && member.role !== "admin") {
     }
     const { receiptUrl } = (request.body ?? {}) as { receiptUrl?: unknown };
     if (receiptUrl === undefined) throw badRequest("Falta el tique");
-    const parsed = parseReceiptUrl(receiptUrl);
+    const parsed = parseReceiptUrl(receiptUrl, expense.group_id);
     const updated = await updateExpense(request.db, expenseId, { receiptUrl: parsed });
     invalidateBalanceCache(expense.group_id);
+    invalidateAllCache("expenses", expense.group_id);
     publishGroupEvent(expense.group_id, "expense.updated");
     return { expense: await toExpenseDto(request, updated) };
   });
@@ -573,12 +591,18 @@ function toCommentDto(c: {
   };
 }
 
-function parseReceiptUrl(raw: unknown): string | null {
+function parseReceiptUrl(raw: unknown, groupId: string): string | null {
   if (raw === null || raw === undefined || raw === "") return null;
   if (typeof raw !== "string") throw badRequest("Tique inválido");
-  // Tiques nuevos alojados en Supabase Storage (ruta relativa firmable)
+  // Tiques nuevos alojados en Supabase Storage (ruta relativa firmable del propio grupo)
   if (raw.startsWith("supabase:")) {
-    if (!RECEIPT_SCHEME_RE.test(raw)) throw badRequest("Ruta de tique inválida");
+    if (
+      !RECEIPT_SCHEME_RE.test(raw) ||
+      raw.includes("..") ||
+      !raw.startsWith(`supabase:${groupId}/`)
+    ) {
+      throw badRequest("Ruta de tique inválida");
+    }
     return raw;
   }
   // Compatibilidad con tiques antiguos embebidos como data-URL

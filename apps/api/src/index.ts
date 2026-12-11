@@ -18,7 +18,7 @@ import { requestRoutes } from "./routes/requests.js";
 import { balanceRoutes } from "./routes/balances.js";
 import { userRoutes } from "./routes/users.js";
 import { notificationRoutes } from "./routes/notifications.js";
-import { cronRoutes } from "./routes/cron.js";
+import { cronRoutes, verifyCronSecret } from "./routes/cron.js";
 import { exportRoutes } from "./routes/exports.js";
 import { processRecurringExpenses } from "./recurring.js";
 import { startAutoAcceptScheduler } from "./jobs/autoAccept.js";
@@ -29,7 +29,10 @@ export async function buildApp(
   db = createDb(config.databaseUrl),
   opts: { migrations?: boolean } = {}
 ) {
-  const app = Fastify({ logger: { level: process.env.LOG_LEVEL ?? "info" } });
+  const app = Fastify({
+    trustProxy: true,
+    logger: { level: process.env.LOG_LEVEL ?? "info" },
+  });
 
   app.decorateRequest("db", { getter: () => db });
 
@@ -69,7 +72,11 @@ export async function buildApp(
     return { ok: true, time: new Date().toISOString() };
   });
 
-  app.get("/api/debug/cache-metrics", async () => {
+  app.get("/api/debug/cache-metrics", async (request, reply) => {
+    const header = request.headers["x-cron-secret"] ?? request.headers.authorization?.replace(/^Bearer /i, "");
+    if (process.env.NODE_ENV !== "development" && !verifyCronSecret(header)) {
+      return reply.code(404).send({ error: "No encontrado", code: "NOT_FOUND" });
+    }
     const { getCacheMetrics } = await import("./cache.js");
     const { getBalanceCacheMetrics } = await import("./balanceCache.js");
     return {
@@ -91,14 +98,18 @@ app.register(notificationRoutes);
 app.register(cronRoutes);
 app.register(exportRoutes);
 
-  const recurringTimer = setInterval(() => {
-    processRecurringExpenses(db).catch((err) => {
-      app.log.error({ err }, "Recurring expenses processing failed");
-    });
-  }, CRON_INTERVAL_MS);
-  recurringTimer.unref();
+  let recurringTimer: NodeJS.Timeout | null = null;
+  let autoAcceptTimer: NodeJS.Timeout | null = null;
+  if (opts.migrations !== false) {
+    recurringTimer = setInterval(() => {
+      processRecurringExpenses(db).catch((err) => {
+        app.log.error({ err }, "Recurring expenses processing failed");
+      });
+    }, CRON_INTERVAL_MS);
+    recurringTimer.unref();
 
-  startAutoAcceptScheduler(config.databaseUrl);
+    autoAcceptTimer = startAutoAcceptScheduler(db);
+  }
 
   app.setErrorHandler((error, request, reply) => {
     if (error instanceof HttpError) {
@@ -110,6 +121,8 @@ app.register(exportRoutes);
   });
 
   app.addHook("onClose", async () => {
+    if (recurringTimer) clearInterval(recurringTimer);
+    if (autoAcceptTimer) clearInterval(autoAcceptTimer);
     await db.close();
   });
 

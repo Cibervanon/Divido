@@ -40,7 +40,13 @@ export async function sendVerificationEmail(
     `Haz clic en este enlace para verificar tu email:\n${verificationUrl}`,
     `<p>Haz clic en <a href="${verificationUrl}">este enlace</a> para verificar tu email.</p>`
   );
-  return { sent, alreadyVerified: false, verificationUrl, expiresAt: expires };
+  const isDev = process.env.NODE_ENV === "development";
+  return {
+    sent,
+    alreadyVerified: false,
+    verificationUrl: !sent && isDev ? verificationUrl : null,
+    expiresAt: expires,
+  };
 }
 
 export async function sendPasswordResetEmail(
@@ -59,5 +65,6 @@ export async function sendPasswordResetEmail(
     `Haz clic en este enlace para restablecer tu contraseña:\n${url}`,
     `<p>Haz clic en <a href="${url}">este enlace</a> para restablecer tu contraseña.</p>`
   );
-  return { sent, demoUrl: sent ? null : url };
+  const isDev = process.env.NODE_ENV === "development";
+  return { sent, demoUrl: !sent && isDev ? url : null };
 }

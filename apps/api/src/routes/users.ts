@@ -15,6 +15,8 @@ import { badRequest } from "../errors.js";
 import { requireAuth } from "../plugins.js";
 import { sendVerificationEmail } from "../email.js";
 import { getGroupBalances } from "../services.js";
+import { invalidateBalanceCache } from "../balanceCache.js";
+import { invalidateAllCache } from "../cache.js";
 
 const HTTP_URL_RE = /^https?:\/\//i;
 const DATA_IMAGE_RE = /^data:image\/[a-z+]+;base64,/i;
@@ -106,7 +108,7 @@ export const userRoutes: FastifyPluginAsync = async (app) => {
     return {
       alreadyVerified: result.alreadyVerified,
       sent: result.sent,
-      verificationUrl: result.verificationUrl,
+      ...(result.verificationUrl ? { verificationUrl: result.verificationUrl } : {}),
       expiresAt: result.expiresAt,
     };
   });
@@ -138,7 +140,13 @@ export const userRoutes: FastifyPluginAsync = async (app) => {
       });
     }
 
-    const profile = await request.db.prepare("SELECT * FROM users WHERE id = ?").get(user.id);
+    const profile = await request.db
+      .prepare(
+        `SELECT id, email, name, avatar_url, email_verified, phone, revolut, paypal,
+                pinned_group_ids, auto_confirm_payments, created_at
+         FROM users WHERE id = ?`
+      )
+      .get(user.id);
     return {
       exportedAt: new Date().toISOString(),
       profile,
@@ -154,22 +162,29 @@ export const userRoutes: FastifyPluginAsync = async (app) => {
     const user = requireAuth(request);
     const activeGroupIds = await listUserActiveGroupIds(request.db, user.id);
 
-    for (const groupId of activeGroupIds) {
-      const bal = await getGroupBalances(request.db, groupId);
-      const frozen = bal.balances.find((b) => b.userId === user.id)?.net ?? null;
-      const admins = (await listMembers(request.db, groupId)).filter(
-        (m) => m.status === "active" && m.role === "admin" && m.user_id !== user.id
-      );
-      await setMemberStatus(request.db, groupId, user.id, "ex_member", new Date().toISOString(), frozen);
-      if (admins.length === 0) {
-        const remaining = (await listMembers(request.db, groupId)).filter((m) => m.status === "active");
-        if (remaining.length > 0) {
-          await setRole(request.db, groupId, remaining[0].user_id, "admin");
+    await request.db.transaction(async (tx) => {
+      for (const groupId of activeGroupIds) {
+        const bal = await getGroupBalances(tx, groupId);
+        const frozen = bal.balances.find((b) => b.userId === user.id)?.net ?? null;
+        const admins = (await listMembers(tx, groupId)).filter(
+          (m) => m.status === "active" && m.role === "admin" && m.user_id !== user.id
+        );
+        await setMemberStatus(tx, groupId, user.id, "ex_member", new Date().toISOString(), frozen);
+        if (admins.length === 0) {
+          const remaining = (await listMembers(tx, groupId)).filter((m) => m.status === "active");
+          if (remaining.length > 0) {
+            await setRole(tx, groupId, remaining[0].user_id, "admin");
+          }
         }
       }
-    }
 
-    await anonymizeUser(request.db, user.id);
+      await anonymizeUser(tx, user.id);
+    });
+
+    for (const groupId of activeGroupIds) {
+      invalidateBalanceCache(groupId);
+      invalidateAllCache("expenses", groupId);
+    }
     return { ok: true };
   });
 };

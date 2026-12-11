@@ -8,7 +8,7 @@ export async function logAudit(
     entityType: "expense" | "payment" | "informal_debt" | "modification_request";
     entityId: string;
     action: "created" | "updated" | "deleted" | "approved" | "rejected" | "edited" | "cancelled" | "auto_accepted";
-    actorId: string;
+    actorId: string | null;
     actorName: string;
     before?: unknown;
     after?: unknown;
@@ -39,7 +39,7 @@ export interface AuditEntry {
   entity_type: string;
   entity_id: string;
   action: string;
-  actor_id: string;
+  actor_id: string | null;
   actor_name: string;
   diff: string | null;
   created_at: string;

@@ -7,14 +7,16 @@ import {
   setMembershipClaimToken,
 } from "../store.js";
 import { badRequest, notFound } from "../errors.js";
-import { requireActiveMember, requireAdmin, requireAuth } from "../plugins.js";
+import { requireAdmin, requireAuth } from "../plugins.js";
 import { config } from "../config.js";
+import { invalidateBalanceCache } from "../balanceCache.js";
+import { invalidateAllCache } from "../cache.js";
 
 export const claimRoutes: FastifyPluginAsync = async (app) => {
   app.post("/api/groups/:groupId/claim-ghost", async (request) => {
     const { groupId } = request.params as { groupId: string };
     const user = requireAuth(request);
-    await requireActiveMember(request, groupId);
+    await requireAdmin(request, groupId);
     const { ghostUserId } = request.body as { ghostUserId?: string };
     if (!ghostUserId) throw badRequest("Falta el miembro a reclamar");
     if (ghostUserId === user.id) throw badRequest("No puedes reclamar tu propio perfil");
@@ -23,6 +25,8 @@ export const claimRoutes: FastifyPluginAsync = async (app) => {
       throw notFound("Miembro sin cuenta no encontrado");
     }
     await claimGhostUser(request.db, ghostUserId, user.id);
+    invalidateBalanceCache(groupId);
+    invalidateAllCache("expenses", groupId);
     return { ok: true, groupId };
   });
 
@@ -59,6 +63,8 @@ export const claimRoutes: FastifyPluginAsync = async (app) => {
     if (!row) throw notFound("Enlace de reclamación inválido o ya utilizado");
     if (row.user_id === user.id) throw badRequest("Este perfil ya es tuyo");
     await claimGhostUser(request.db, row.user_id, user.id);
+    invalidateBalanceCache(row.group_id);
+    invalidateAllCache("expenses", row.group_id);
     return { ok: true, groupId: row.group_id };
   });
 };

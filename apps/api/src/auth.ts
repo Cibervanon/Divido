@@ -1,7 +1,8 @@
+import { randomBytes } from "node:crypto";
 import jwt from "jsonwebtoken";
 import bcrypt from "bcryptjs";
 import { config } from "./config.js";
-import { unauthorized } from "./errors.js";
+import { badRequest, unauthorized } from "./errors.js";
 
 export interface AuthUser {
   id: string;
@@ -30,12 +31,52 @@ export function verifyToken(token: string): { sub: string } {
   }
 }
 
-export function hashPassword(plain: string): string {
-  return bcrypt.hashSync(plain, 10);
+export async function hashPassword(plain: string): Promise<string> {
+  return bcrypt.hash(plain, 10);
 }
 
-export function verifyPassword(plain: string, hash: string): boolean {
-  return bcrypt.compareSync(plain, hash);
+export async function verifyPassword(plain: string, hash: string): Promise<boolean> {
+  return bcrypt.compare(plain, hash);
+}
+
+export function validateGoogleRedirectUri(uri: string): string {
+  const allowedOrigin = config.webOrigin.replace(/\/+$/, "");
+  const expected = `${allowedOrigin}/auth/google/callback`;
+  if (uri === expected) return uri;
+  if (process.env.NODE_ENV !== "production") {
+    try {
+      const parsed = new URL(uri);
+      if (
+        (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1") &&
+        parsed.pathname === "/auth/google/callback"
+      ) {
+        return uri;
+      }
+    } catch {
+      // fall through
+    }
+  }
+  throw badRequest("redirect_uri no permitido");
+}
+
+export function signOAuthState(): string {
+  return jwt.sign(
+    { purpose: "google_oauth", nonce: randomBytes(16).toString("hex") },
+    config.jwtSecret,
+    { expiresIn: "10m" }
+  );
+}
+
+export function verifyOAuthState(state: string | undefined): void {
+  if (!state) throw unauthorized("Falta el parámetro state de OAuth");
+  try {
+    const decoded = jwt.verify(state, config.jwtSecret) as { purpose?: string };
+    if (decoded.purpose !== "google_oauth") {
+      throw unauthorized("Parámetro state de OAuth inválido");
+    }
+  } catch {
+    throw unauthorized("Parámetro state de OAuth inválido o expirado");
+  }
 }
 
 export interface GoogleProfile {
@@ -49,6 +90,7 @@ export async function exchangeGoogleCode(code: string, redirectUri: string): Pro
   if (!config.googleClientId || !config.googleClientSecret) {
     throw unauthorized("Google OAuth no está configurado en el servidor");
   }
+  const safeRedirect = validateGoogleRedirectUri(redirectUri);
   const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
@@ -56,7 +98,7 @@ export async function exchangeGoogleCode(code: string, redirectUri: string): Pro
       code,
       client_id: config.googleClientId,
       client_secret: config.googleClientSecret,
-      redirect_uri: redirectUri,
+      redirect_uri: safeRedirect,
       grant_type: "authorization_code",
     }),
   });
@@ -70,6 +112,15 @@ export async function exchangeGoogleCode(code: string, redirectUri: string): Pro
   const payload = decodeJwtPayload(tokens.id_token);
   if (!payload?.email || !payload.sub) {
     throw unauthorized("Perfil de Google inválido");
+  }
+  if (payload.aud !== config.googleClientId) {
+    throw unauthorized("Token de Google no válido para esta aplicación");
+  }
+  if (payload.iss !== "https://accounts.google.com" && payload.iss !== "accounts.google.com") {
+    throw unauthorized("Emisor de Google inválido");
+  }
+  if (payload.email_verified !== true) {
+    throw unauthorized("Tu cuenta de Google debe tener el email verificado");
   }
   return {
     sub: String(payload.sub),
@@ -90,12 +141,14 @@ function decodeJwtPayload(token: string): Record<string, unknown> | null {
 }
 
 export function googleAuthUrl(redirectUri: string): string {
+  const safeRedirect = validateGoogleRedirectUri(redirectUri);
   const params = new URLSearchParams({
     client_id: config.googleClientId,
-    redirect_uri: redirectUri,
+    redirect_uri: safeRedirect,
     response_type: "code",
     scope: "openid email profile",
     access_type: "online",
+    state: signOAuthState(),
   });
   return `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
 }

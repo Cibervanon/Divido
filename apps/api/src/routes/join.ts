@@ -11,6 +11,7 @@ import {
 import type { InvitePreview } from "@divido/shared";
 import { forbidden, notFound } from "../errors.js";
 import { requireAuth } from "../plugins.js";
+import { invalidateBalanceCache } from "../balanceCache.js";
 
 export const joinRoutes: FastifyPluginAsync = async (app) => {
   app.get("/api/join/:token", async (request) => {
@@ -44,6 +45,7 @@ export const joinRoutes: FastifyPluginAsync = async (app) => {
           userId: user.id,
           userName: user.name,
         });
+        invalidateBalanceCache(group.id);
         return { groupId: group.id, rejoin: true };
       }
       return { groupId: group.id, alreadyMember: true };
@@ -66,6 +68,7 @@ export const joinRoutes: FastifyPluginAsync = async (app) => {
       userId: user.id,
       userName: user.name,
     });
+    invalidateBalanceCache(group.id);
     return { groupId: group.id };
   });
 };

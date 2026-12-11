@@ -1,3 +1,4 @@
+import { round2 } from "@divido/shared";
 import {
   createExpense,
   getGroup,
@@ -12,16 +13,36 @@ import { invalidateAllCache } from "./cache.js";
 import { publishGroupEvent } from "./lib/supabase.js";
 import type { Db } from "./db.js";
 
-export function nextRun(fromIso: string, frequency: RecurringFrequency): string {
-  const d = new Date(fromIso);
-  if (frequency === "weekly") d.setDate(d.getDate() + 7);
-  else if (frequency === "monthly") d.setMonth(d.getMonth() + 1);
-  else if (frequency === "yearly") d.setFullYear(d.getFullYear() + 1);
-  return d.toISOString();
+function addMonthsClamped(d: Date, months: number): Date {
+  const year = d.getUTCFullYear();
+  const month = d.getUTCMonth() + months;
+  const day = d.getUTCDate();
+  const targetYear = year + Math.floor(month / 12);
+  const targetMonth = ((month % 12) + 12) % 12;
+  const lastDayOfTarget = new Date(Date.UTC(targetYear, targetMonth + 1, 0)).getUTCDate();
+  const clampedDay = Math.min(day, lastDayOfTarget);
+  return new Date(
+    Date.UTC(
+      targetYear,
+      targetMonth,
+      clampedDay,
+      d.getUTCHours(),
+      d.getUTCMinutes(),
+      d.getUTCSeconds(),
+      d.getUTCMilliseconds()
+    )
+  );
 }
 
-function round2(n: number): number {
-  return Math.round((n + Number.EPSILON) * 100) / 100;
+export function nextRun(fromIso: string, frequency: RecurringFrequency): string {
+  const d = new Date(fromIso);
+  if (frequency === "weekly") {
+    d.setUTCDate(d.getUTCDate() + 7);
+    return d.toISOString();
+  }
+  if (frequency === "monthly") return addMonthsClamped(d, 1).toISOString();
+  if (frequency === "yearly") return addMonthsClamped(d, 12).toISOString();
+  return d.toISOString();
 }
 
 /** Genera los gastos vencidos de las cuotas fijas con autoregistro activo. */
@@ -49,21 +70,35 @@ export async function processRecurringExpenses(db: Db): Promise<{ created: numbe
         continue;
       }
       const payerId = rec.payerId ?? rec.responsibleId;
-      const currency = rec.currency && rec.currency !== "" ? rec.currency : group.currency;
+      // Sin tipo de cambio en vivo, los gastos recurrentes se contabilizan siempre en la divisa del grupo
+      const currency = group.currency;
       const amount = round2(rec.amount);
-      await createExpense(db, {
-        groupId: rec.groupId,
-        payerId,
-        description: rec.title,
-        amount,
-        currency,
-        exchangeRate: 1,
-        amountGroup: amount,
-        createdById: payerId,
-        participants,
-        category: "recurring",
-        iconName: "repeat",
+      const nextDate = nextRun(now, rec.frequency);
+
+      const claimed = await db.transaction(async (tx) => {
+        const upd = await tx
+          .prepare(
+            "UPDATE recurring_expenses SET next_run_at = ? WHERE id = ? AND active = 1 AND auto_create = 1 AND (next_run_at IS NULL OR next_run_at <= ?)"
+          )
+          .run(nextDate, rec.id, now);
+        if (upd.changes === 0) return false;
+        await createExpense(tx, {
+          groupId: rec.groupId,
+          payerId,
+          description: rec.title,
+          amount,
+          currency,
+          exchangeRate: 1,
+          amountGroup: amount,
+          createdById: payerId,
+          participants,
+          category: "recurring",
+          iconName: "repeat",
+        });
+        return true;
       });
+      if (!claimed) continue;
+
       const ghostIds = new Set(active.filter((m) => m.is_ghost).map((m) => m.user_id));
       for (const p of new Set(participants)) {
         if (p !== payerId && !ghostIds.has(p)) {
@@ -76,7 +111,6 @@ export async function processRecurringExpenses(db: Db): Promise<{ created: numbe
           });
         }
       }
-      await setRecurringExpenseNextRun(db, rec.id, nextRun(now, rec.frequency));
       invalidateBalanceCache(rec.groupId);
       invalidateAllCache("expenses", rec.groupId);
       publishGroupEvent(rec.groupId, "expense.changed");

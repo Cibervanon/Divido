@@ -3,6 +3,7 @@ import type { Db } from "./db.js";
 type CacheEntry<T> = { data: T; computedAt: number };
 const caches = new Map<string, Map<string, CacheEntry<unknown>>>();
 const inFlight = new Map<string, Map<string, Promise<unknown>>>();
+const groupEpochs = new Map<string, Map<string, number>>();
 const DEFAULT_TTL_MS = 60_000;
 
 const metrics = new Map<string, {
@@ -44,13 +45,32 @@ function getMetrics(name: string) {
   return m;
 }
 
+function getGroupEpochs(name: string): Map<string, number> {
+  let map = groupEpochs.get(name);
+  if (!map) {
+    map = new Map();
+    groupEpochs.set(name, map);
+  }
+  return map;
+}
+
+function keyGroupPrefix(key: string): string {
+  const idx = key.indexOf(":");
+  return idx === -1 ? key : key.slice(0, idx);
+}
+
 export function invalidateCache(name: string, key: string): void {
+  const g = keyGroupPrefix(key);
+  const ep = getGroupEpochs(name);
+  ep.set(g, (ep.get(g) ?? 0) + 1);
   getCache(name).delete(key);
   getInFlight(name).delete(key);
 }
 
 export function invalidateAllCache(name: string, groupId: string): void {
   if (isTestEnv()) return;
+  const ep = getGroupEpochs(name);
+  ep.set(groupId, (ep.get(groupId) ?? 0) + 1);
   const cache = caches.get(name);
   if (cache) {
     let count = 0;
@@ -95,19 +115,27 @@ export async function getCached<T>(
   }
 
   const start = Date.now();
-  const promise = (async () => {
+  const groupPrefix = keyGroupPrefix(key);
+  const ep = getGroupEpochs(name);
+  const startEpoch = ep.get(groupPrefix) ?? 0;
+  let promise!: Promise<T>;
+  promise = (async () => {
     try {
       const data = await compute();
       m.computeDurationMs += Date.now() - start;
-      cache.set(key, { data, computedAt: Date.now() });
+      if ((ep.get(groupPrefix) ?? 0) === startEpoch) {
+        cache.set(key, { data, computedAt: Date.now() });
+      }
       return data;
     } finally {
-      flight.delete(key);
+      if (flight.get(key) === promise) {
+        flight.delete(key);
+      }
     }
   })();
 
   flight.set(key, promise);
-  return promise as Promise<T>;
+  return promise;
 }
 
 export function getCacheMetrics(): Record<string, {

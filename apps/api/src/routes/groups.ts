@@ -37,6 +37,7 @@ import { requireActiveMember, requireAdmin, requireAuth, requireGroup } from "..
 import { createAndPushNotification } from "../push.js";
 import { getGroupBalances } from "../services.js";
 import { getCachedBalances, invalidateBalanceCache } from "../balanceCache.js";
+import { invalidateAllCache } from "../cache.js";
 import { publishGroupEvent } from "../lib/supabase.js";
 import { config } from "../config.js";
 import { createGroupSchema, updateGroupSchema, type CreateGroupInput, type UpdateGroupInput } from "../schemas/index.js";
@@ -107,19 +108,15 @@ export const groupRoutes: FastifyPluginAsync = async (app) => {
     return { group: await groupDetail(request.db, group, user.id) };
   });
 
-  app.get("/api/groups/:groupId", async (request, reply) => {
+  app.get("/api/groups/:groupId", async (request) => {
     const user = requireAuth(request);
     const { groupId } = request.params as { groupId: string };
     const [group, membership] = await Promise.all([
       requireGroup(request, groupId),
       getMemberRow(request.db, groupId, user.id),
     ]);
-    if (!membership) {
-      return reply.code(200).send({
-        group: groupToPublic(group),
-        membership: null,
-        canPreview: true,
-      });
+    if (!membership || membership.status !== "active") {
+      throw notFound("Grupo no encontrado");
     }
     return groupDetail(request.db, group, user.id, membership);
   });
@@ -139,7 +136,24 @@ export const groupRoutes: FastifyPluginAsync = async (app) => {
       simplifyDebts?: boolean;
     } = {};
     if (body.name?.trim()) patch.name = body.name.trim();
-    if (cur) patch.currency = cur;
+    if (cur) {
+      const existingGroup = await getGroup(request.db, groupId);
+      if (existingGroup && existingGroup.currency !== cur) {
+        const expRow = (await request.db
+          .prepare("SELECT COUNT(*) AS n FROM expenses WHERE group_id = ? AND deleted = 0")
+          .get(groupId)) as { n: number };
+        const payRow = (await request.db
+          .prepare("SELECT COUNT(*) AS n FROM payments WHERE group_id = ? AND status != 'rejected'")
+          .get(groupId)) as { n: number };
+        const potRow = (await request.db
+          .prepare("SELECT COUNT(*) AS n FROM common_pot_contributions WHERE group_id = ?")
+          .get(groupId)) as { n: number };
+        if (Number(expRow.n) > 0 || Number(payRow.n) > 0 || Number(potRow.n) > 0) {
+          throw conflict("No se puede cambiar la divisa de un grupo que ya tiene gastos, pagos o movimientos en el bote");
+        }
+      }
+      patch.currency = cur;
+    }
     if (body.type === "open" || body.type === "closed") patch.type = body.type;
     if (body.logoUrl !== undefined) patch.logoUrl = parseGroupLogo(body.logoUrl);
     if (body.enabledExtras !== undefined) {
@@ -211,6 +225,13 @@ export const groupRoutes: FastifyPluginAsync = async (app) => {
         .prepare("SELECT is_ghost FROM users WHERE id = ?")
         .get(userId) as { is_ghost: number } | undefined;
       if (targetUser?.is_ghost) throw badRequest("Un miembro sin cuenta no puede ser administrador");
+    } else if (target.role === "admin") {
+      const otherAdmins = (await listMembers(request.db, groupId)).filter(
+        (m) => m.status === "active" && m.role === "admin" && m.user_id !== userId
+      );
+      if (otherAdmins.length === 0) {
+        throw conflict("El grupo debe tener al menos un administrador activo");
+      }
     }
     await setRole(request.db, groupId, userId, role);
     publishGroupEvent(groupId, "group.changed");
@@ -500,16 +521,22 @@ export const groupRoutes: FastifyPluginAsync = async (app) => {
     const { groupId, contributionId } = request.params as { groupId: string; contributionId: string };
     const user = requireAuth(request);
     const { member } = await requireActiveMember(request, groupId);
-    const contributions = await listPotContributions(request.db, groupId);
-    const contribution = contributions.find((c) => c.id === contributionId);
-    if (!contribution) throw notFound("Aportación no encontrada");
-    if (contribution.expenseId) {
-      throw conflict("No puedes eliminar la retirada vinculada a un gasto");
-    }
-    if (contribution.userId !== user.id && member.role !== "admin") {
-      throw forbidden("Solo puedes eliminar tus propias aportaciones");
-    }
-    await deletePotContribution(request.db, contributionId);
+    await request.db.transaction(async (tx) => {
+      const contributions = await listPotContributions(tx, groupId);
+      const contribution = contributions.find((c) => c.id === contributionId);
+      if (!contribution) throw notFound("Aportación no encontrada");
+      if (contribution.expenseId) {
+        throw conflict("No puedes eliminar la retirada vinculada a un gasto");
+      }
+      if (contribution.userId !== user.id && member.role !== "admin") {
+        throw forbidden("Solo puedes eliminar tus propias aportaciones");
+      }
+      const currentBalance = await getPotBalance(tx, groupId);
+      if (round2(currentBalance - contribution.amount) < 0) {
+        throw conflict("No puedes eliminar esta aportación porque dejaría el bote en negativo");
+      }
+      await deletePotContribution(tx, contributionId);
+    });
     publishGroupEvent(groupId, "pot.changed");
     return { ok: true };
   });
@@ -611,6 +638,8 @@ export const groupRoutes: FastifyPluginAsync = async (app) => {
     const group = await requireGroup(request, groupId);
     if (group.creatorId !== user.id) throw forbidden("Solo el creador puede eliminar el grupo");
     await request.db.prepare("DELETE FROM groups WHERE id = ?").run(groupId);
+    invalidateBalanceCache(groupId);
+    invalidateAllCache("expenses", groupId);
     return { ok: true };
   });
 };

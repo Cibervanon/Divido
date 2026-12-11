@@ -6,6 +6,7 @@ import {
   deleteExpense,
   deletePotExpenseWithdrawal,
   expenseParticipantIds,
+  expenseParticipantShares,
   getExpense,
   getPotBalance,
   getPotExpenseWithdrawal,
@@ -69,8 +70,15 @@ export const requestRoutes: FastifyPluginAsync = async (app) => {
     const admin = await requireAdminByRequest(request, requestId);
     const req = (await getRequest(request.db, requestId))!;
     if (req.status !== "pending") throw conflict("La solicitud ya fue decidida");
-    await applyRequest(request.db, req);
-    await decideRequest(request.db, requestId, "approved", admin.user_id);
+    await request.db.transaction(async (tx) => {
+      const upd = await tx
+        .prepare(
+          "UPDATE modification_requests SET status = 'approved', decided_by_id = ?, decided_at = ? WHERE id = ? AND status = 'pending'"
+        )
+        .run(admin.user_id, new Date().toISOString(), requestId);
+      if (upd.changes === 0) throw conflict("La solicitud ya fue decidida");
+      await applyRequest(tx, req);
+    });
     invalidateBalanceCache(req.group_id);
     invalidateAllCache("expenses", req.group_id);
     publishGroupEvent(req.group_id, "expense.changed");
@@ -178,7 +186,9 @@ async function applyRequest(
       .filter((m) => m.status === "active")
       .map((m) => m.user_id)
   );
-  const participants = Array.isArray(changes.participants)
+  const hasParticipantChange = Array.isArray(changes.participants);
+  const hasSharesChange = changes.shares !== undefined;
+  const participants = hasParticipantChange
     ? (changes.participants as string[]).filter((p) => activeIds.has(p))
     : await expenseParticipantIds(db, req.expense_id);
   if (participants.length === 0) throw badRequest("El gasto necesita al menos un participante");
@@ -197,12 +207,14 @@ async function applyRequest(
     : typeof changes.payerId === "string"
       ? changes.payerId
       : expense.payer_id ?? expense.created_by_id;
-  const currency = typeof changes.currency === "string" ? changes.currency : expense.currency;
+  const currency = typeof changes.currency === "string" ? changes.currency.toUpperCase() : expense.currency;
   const amount = typeof changes.amount === "number" ? changes.amount : expense.amount;
   const exchangeRate =
-    currency !== group.currency && typeof changes.exchangeRate === "number"
-      ? changes.exchangeRate
-      : expense.exchange_rate;
+    currency === group.currency
+      ? 1
+      : typeof changes.exchangeRate === "number"
+        ? changes.exchangeRate
+        : expense.exchange_rate;
   const amountGroup = round2(amount * exchangeRate);
   if (paidFromPot) {
     const potBalance = await getPotBalance(db, expense.group_id);
@@ -216,18 +228,24 @@ async function applyRequest(
     changes.receiptUrl === null || typeof changes.receiptUrl === "string"
       ? (changes.receiptUrl as string | null)
       : expense.receipt_url;
+  let nextParticipants: string[] | undefined;
   let shares: Record<string, number> | undefined;
-  if (
-    Array.isArray(changes.participants) &&
-    changes.shares &&
-    typeof changes.shares === "object" &&
-    !Array.isArray(changes.shares)
-  ) {
-    const candidate = changes.shares as Record<string, number>;
-    const valid = participants.every((p) => Number.isFinite(Number(candidate[p])) && Number(candidate[p]) >= 0);
-    const sum = participants.reduce((s, p) => s + Number(candidate[p]), 0);
-    if (valid && Math.abs(sum - amountGroup) <= Math.max(0.02, participants.length * 0.01)) {
-      shares = candidate;
+  if (hasParticipantChange || hasSharesChange) {
+    nextParticipants = participants;
+    if (changes.shares && typeof changes.shares === "object" && !Array.isArray(changes.shares)) {
+      const candidate = changes.shares as Record<string, number>;
+      const valid = participants.every((p) => Number.isFinite(Number(candidate[p])) && Number(candidate[p]) >= 0);
+      const sum = participants.reduce((s, p) => s + Number(candidate[p]), 0);
+      if (valid && Math.abs(sum - amountGroup) <= Math.max(0.02, participants.length * 0.01)) {
+        shares = candidate;
+      }
+    }
+  } else if (Math.abs(amountGroup - expense.amount_group) > EPS) {
+    const existingShares = await expenseParticipantShares(db, req.expense_id);
+    if (Object.keys(existingShares).length > 0) {
+      throw badRequest(
+        "Al cambiar el importe de un gasto con reparto personalizado debes incluir las nuevas cuotas"
+      );
     }
   }
   await updateExpense(db, req.expense_id, {
@@ -239,7 +257,7 @@ async function applyRequest(
     payerId,
     paidFromPot,
     receiptUrl,
-    participants,
+    participants: nextParticipants,
     shares,
     category: typeof changes.category === "string" ? changes.category : expense.category,
     iconName: typeof changes.iconName === "string" ? changes.iconName : expense.icon_name,
